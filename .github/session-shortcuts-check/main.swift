@@ -530,22 +530,82 @@ enum Run {
     static var latency = ""
 }
 
-/// The screenshot tool's big windows (its crosshair's overlay, its shield), under the names seen so far.
-func screenshotWindows() -> [Win] {
-    windows().filter { $0.alpha > 0.01 && $0.layer > 0 && $0.bounds.width >= 600 && ($0.owner == "Screenshot" || $0.owner.lowercased().contains("screencapture")) }
+/// Everything of the screenshot tool that is on screen, under the names seen so far.
+func screenshotThings() -> [Win] {
+    windows().filter { $0.alpha > 0.01 && ($0.owner == "Screenshot" || $0.owner.lowercased().contains("screencapture")) }
 }
 
-/// Closes this Mac's Spotlight (Escape, then a click beside the receiver's window if it is still there).
+/// The screenshot tool's big windows (its crosshair's overlay, its shield).
+func screenshotWindows() -> [Win] {
+    screenshotThings().filter { $0.layer > 0 && $0.bounds.width >= 600 }
+}
+
+func text(_ list: [Win]) -> String { list.isEmpty ? "nothing" : list.map(\.text).joined(separator: "; ") }
+
+/// The screenshot tool's programs that are running, by name: "screencapture" takes the picture, "screencaptureui"
+/// draws for it.
+func screenshotPrograms() -> [String] {
+    shell("/usr/bin/pgrep", ["-l", "screencapture"]).split(separator: "\n").compactMap { $0.split(separator: " ").last.map(String.init) }.sorted()
+}
+
+/// Waits for the screenshot tool's big windows to go. Says after how many seconds they had; nil if they stayed.
+func toolGone(within seconds: Double) -> Double? {
+    let start = nowNanos()
+    while Double(nowNanos() - start) / 1_000_000_000 < seconds {
+        if screenshotWindows().isEmpty { return Double(nowNanos() - start) / 1_000_000_000 }
+        pause(0.1)
+    }
+    return nil
+}
+
+/// This Mac's own search: Spotlight up to macOS 26, Siri's panel on macOS 27.
+let searchOwners: Set<String> = ["Spotlight", "Siri"]
+
+/// Closes this Mac's search: Escape; then a click on a spot its panel does not cover (with results showing it
+/// reaches over the middle of the receiver's window); then its own shortcut, pressed beside the session.
 func closePanels(of owners: Set<String>) {
     Keyboard.tap(escapeKey, flags: [])
     Keyboard.tap(escapeKey, flags: [])
     pause(0.6)
-    if !panels(of: owners).isEmpty {
-        click(at: Run.over)
-        pause(0.6)
+    var left = panels(of: owners)
+    if !left.isEmpty {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let spots = [Run.beside, CGPoint(x: display.minX + 40, y: display.maxY - 140), CGPoint(x: display.maxX - 40, y: display.maxY - 140)]
+        if let spot = spots.first(where: { point in !left.contains { $0.bounds.insetBy(dx: -8, dy: -8).contains(point) } }) {
+            click(at: spot)
+            pause(0.6)
+            left = panels(of: owners)
+        }
     }
-    let left = panels(of: owners)
-    if !left.isEmpty { print("  (still on screen: \(left.map(\.text).joined(separator: "; ")))") }
+    if !left.isEmpty {
+        let was = CGEvent(source: nil)?.location
+        movePointer(to: Run.beside)
+        for attempt in 0..<2 where !left.isEmpty {
+            commandThen(spaceKey)
+            Keyboard.post(commandKey, down: false, flags: [])
+            pause(0.8)
+            left = panels(of: owners)
+            if !left.isEmpty, attempt == 0 {
+                // The shortcut may only have handed the keyboard back to the panel.
+                Keyboard.tap(escapeKey, flags: [])
+                Keyboard.tap(escapeKey, flags: [])
+                pause(0.6)
+                left = panels(of: owners)
+            }
+        }
+        if let was { movePointer(to: was) }
+    }
+    if !left.isEmpty { print("  (still on screen: \(text(left)))") }
+}
+
+/// Before a trial: this Mac's search closed (an earlier trial can leave it open), and the receiver in front.
+@discardableResult
+func ready() -> Bool {
+    if !panels(of: searchOwners).isEmpty {
+        print("  (this Mac's search was open; closing it first)")
+        closePanels(of: searchOwners)
+    }
+    return Run.receiver.bringToFront()
 }
 
 /// One hold of Command with the receiver in front. `keys` presses what the trial is about, starting with Command,
@@ -557,7 +617,7 @@ func hold(_ title: String, pointer: CGPoint?, keys: () -> Void, open: ((Seen) ->
     print("\n=== \(clock()) \(Run.number). \(title)")
     var seen = Seen()
     let receiver = Run.receiver
-    seen.inFront = receiver.bringToFront()
+    seen.inFront = ready()
     if !seen.inFront { print("  the receiver did not come to the front (in front: \(frontApp().name))") }
     if let pointer { movePointer(to: pointer) }
     pause(0.7)   // the controller looks at the app in front twice a second
@@ -697,7 +757,7 @@ func details(_ label: String, direct: Bool) {
     Report.expect("\(label): a Tab in the same instant as ⌘ never works on both machines, and is never lost", both == 0 && lost == 0, "both \(both), neither \(lost)")
 
     // Ordinary typing, and the same keys with other modifiers, never go through the taps.
-    _ = r.bringToFront()
+    ready()
     movePointer(to: Run.over)
     r.setMark(); Run.taps.setMark()
     Keyboard.tap(kKey, flags: [])
@@ -752,16 +812,14 @@ func details(_ label: String, direct: Bool) {
         let selecting = !screenshotWindows().isEmpty || seen.newHeld.contains { $0.hasPrefix("Screenshot ") || $0.lowercased().contains("screencapture") }
         let handed = r.handedOver("keyDown", spaceKey)
         let said = Run.taps.sinceMark.joined(separator: " | ")
-        // Out of the screenshot again, and out of this Mac's search if the fast Space opened it.
-        var waited = 0
-        repeat {
-            Keyboard.tap(escapeKey, flags: [])
-            pause(0.5)
-            waited += 1
-        } while waited < 6 && !screenshotWindows().isEmpty
-        if !panels(of: ["Spotlight", "Siri"]).isEmpty { closePanels(of: ["Spotlight", "Siri"]) }
-        let left = screenshotWindows()
-        if !left.isEmpty { print("  the screenshot tool is still on screen: \(left.map(\.text).joined(separator: "; "))") }
+        // Out of the screenshot again, and out of this Mac's search if the fast Space opened it. The tool's window
+        // stays for some seconds after Escape; how long is written down.
+        Keyboard.tap(escapeKey, flags: [])
+        pause(0.4)
+        Keyboard.tap(escapeKey, flags: [])
+        let gone = toolGone(within: 12)
+        if !panels(of: searchOwners).isEmpty { closePanels(of: searchOwners) }
+        print("  the screenshot tool's window \(gone.map { "was gone " + String(format: "%.1f", $0 + 0.5) + " s after the first Escape" } ?? "is still on screen: " + text(screenshotWindows()))")
         if selecting {
             Report.expect("\(label): Space after ⇧⌘4, \(what), is not sent to the session", handed == 0, "handed over \(handed); taps: \(said)")
         } else {
@@ -777,7 +835,7 @@ func lifetime(_ label: String, other: pid_t) {
     Run.number += 1
     print("\n=== \(clock()) \(Run.number). The taps in the system (\(label))")
     let r = Run.receiver
-    _ = r.bringToFront()
+    ready()
     movePointer(to: Run.over)
     pause(1.2)
     func state() -> (text: String, watcher: TapInfo?, keys: TapInfo?) {
@@ -808,7 +866,7 @@ func lifetime(_ label: String, other: pid_t) {
     Keyboard.post(commandKey, down: false, flags: []); pause(0.8)
     print("  ⌘ held after a ⌘Space that stayed on this Mac: \(local.text)")
     Report.expect("\(label): once a hold belongs to this Mac the key tap is off for the rest of it", local.keys?.enabled == false, local.text)
-    closePanels(of: ["Spotlight", "Siri"])
+    closePanels(of: searchOwners)
     movePointer(to: Run.over)
 
     _ = shell("/usr/bin/open", ["-a", "TextEdit"])
@@ -818,7 +876,7 @@ func lifetime(_ label: String, other: pid_t) {
     let away = Run.taps.inSystem()
     print("  \(frontApp().name) in front: \(away.isEmpty ? "no taps" : away.map(\.text).joined(separator: "; "))")
     Report.expect("\(label): with another app in front there are no taps at all", frontApp().pid != r.pid && away.isEmpty, "in front: \(frontApp().name); \(away.map(\.text).joined(separator: "; "))")
-    _ = r.bringToFront()
+    ready()
     pause(1.2)
     Report.expect("\(label): and they are back when the session app is", Run.taps.inSystem().count == 2, Run.taps.inSystem().map(\.text).joined(separator: "; "))
 }
@@ -829,7 +887,7 @@ func secureInput(_ label: String) {
     Run.number += 1
     print("\n=== \(clock()) \(Run.number). Secure Input (\(label))")
     let r = Run.receiver, taps = Run.taps
-    _ = r.bringToFront()
+    ready()
     taps.setMark()
     kill(r.pid, SIGUSR2)
     pause(2.0)
@@ -840,7 +898,7 @@ func secureInput(_ label: String) {
     let seen = hold("⌘Tab over the session with Secure Input on (\(label))", pointer: Run.over, keys: { commandThen(tabKey) })
     Report.expect("\(label): with Secure Input on, ⌘Tab is not sent to the session app", r.handedOver("keyDown", tabKey) == 0, "handed over \(r.handedOver("keyDown", tabKey))")
     Report.notice("\(label): with Secure Input on", "this Mac's switcher worked=\(seen.switcher); \(seen.what)")
-    _ = r.bringToFront()
+    ready()
     taps.setMark()
     kill(r.pid, SIGUSR2)
     pause(2.0)
@@ -854,7 +912,7 @@ func stoppedMidHold(_ label: String) {
     Run.number += 1
     print("\n=== \(clock()) \(Run.number). The taps go away while Tab is down (\(label))")
     let r = Run.receiver
-    _ = r.bringToFront()
+    ready()
     movePointer(to: Run.over)
     pause(0.8)
     r.setMark()
@@ -878,7 +936,7 @@ func fullScreen(_ label: String, display: CGRect) {
     Run.number += 1
     print("\n=== \(clock()) \(Run.number). The session in full screen (\(label))")
     let r = Run.receiver
-    _ = r.bringToFront()
+    ready()
     r.setMark()
     kill(r.pid, SIGWINCH)
     var waited = 0
@@ -905,7 +963,7 @@ func fullScreen(_ label: String, display: CGRect) {
     expectLocal(label + ", full screen", tabKey, pointer: top, why: "with the pointer resting at the top edge of the screen")
     for w in windows().prefix(8) { print("    " + w.text) }
     movePointer(to: middle)
-    _ = r.bringToFront()
+    ready()
     r.setMark()
     kill(r.pid, SIGWINCH)
     waited = 0
@@ -916,7 +974,7 @@ func fullScreen(_ label: String, display: CGRect) {
 /// The session has ended: its window is still there, and ⌘Tab has to work on this Mac.
 func endedSession(_ label: String) {
     let r = Run.receiver
-    _ = r.bringToFront()
+    ready()
     r.setMark()
     kill(r.pid, SIGHUP)
     pause(0.8)
@@ -927,7 +985,7 @@ func endedSession(_ label: String) {
         return
     }
     expectLocal(label, tabKey, pointer: Run.over, why: "over a session whose title says Disconnected")
-    _ = r.bringToFront()
+    ready()
     kill(r.pid, SIGHUP)
     pause(0.8)
     expectRemote(label + ", connected again", tabKey)
@@ -1086,13 +1144,128 @@ func counters() {
     }
 }
 
+/// ⇧⌘ and a key of the top row, everything let go again: one of macOS's own screenshot shortcuts.
+func screenshotShortcut(_ key: CGKeyCode) {
+    Keyboard.post(commandKey, down: true, flags: .maskCommand); pause(0.05)
+    Keyboard.post(shiftKey, down: true, flags: [.maskCommand, .maskShift]); pause(0.05)
+    Keyboard.tap(key, flags: [.maskCommand, .maskShift])
+    Keyboard.post(shiftKey, down: false, flags: .maskCommand); pause(0.05)
+    Keyboard.post(commandKey, down: false, flags: [])
+}
+
+/// Presses the mouse button at one point, moves to another and lets go.
+func drag(from start: CGPoint, to end: CGPoint) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+    pause(0.12)
+    for step in 1...8 {
+        let point = CGPoint(x: start.x + (end.x - start.x) * CGFloat(step) / 8, y: start.y + (end.y - start.y) * CGFloat(step) / 8)
+        CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        pause(0.04)
+    }
+    CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)?.post(tap: .cghidEventTap)
+    pause(0.1)
+}
+
+/// One ⌘Tab, pressed at once and with the pointer where it is. What became of it.
+func tabNow() -> (handed: Int, released: Int, acted: Bool, said: String) {
+    let r = Run.receiver
+    r.setMark(); Run.taps.setMark()
+    let before = windowCounts()
+    commandThen(tabKey)
+    pause(0.3)
+    let held = windowCounts()
+    Keyboard.post(commandKey, down: false, flags: [])
+    pause(0.8)
+    let acted = added(before, held).contains { $0.hasPrefix("Dock ") } || frontApp().pid != r.pid
+    print("  the receiver saw: \(r.sinceMark.isEmpty ? "(nothing)" : r.sinceMark.joined(separator: " | "))")
+    print("  the taps said: \(Run.taps.sinceMark.isEmpty ? "(nothing)" : Run.taps.sinceMark.joined(separator: " | "))")
+    return (r.handedOver("keyDown", tabKey), r.handedOver("keyUp", tabKey), acted, Run.taps.sinceMark.joined(separator: " | "))
+}
+
+/// The screenshot tool keeps its window over the whole screen for seconds after a screenshot is taken or given up
+/// (earlier runs: still listed four seconds after Escape). A shortcut pressed over the session in that time is
+/// the session's like any other: the tech takes a screenshot and carries straight on in the session.
+func afterScreenshot(_ label: String) {
+    for (what, dragging) in [("given up with Escape", false), ("taken by dragging", true)] {
+        Run.number += 1
+        print("\n=== \(clock()) \(Run.number). ⌘Tab over the session right after a screenshot was \(what) (\(label))")
+        guard ready() else {
+            Report.notice("\(label): after a screenshot \(what)", "the receiver did not come to the front; not tried")
+            continue
+        }
+        movePointer(to: Run.over)
+        pause(0.8)
+        screenshotShortcut(fourKey)
+        pause(1.2)
+        let picking = screenshotThings()
+        let programsPicking = screenshotPrograms()
+        print("  while the screenshot is being picked, of the screenshot tool on screen: \(text(picking)); its programs running: \(programsPicking.joined(separator: ", "))")
+        if dragging {
+            drag(from: CGPoint(x: Run.over.x - 120, y: Run.over.y - 80), to: CGPoint(x: Run.over.x + 30, y: Run.over.y + 20))
+        } else {
+            Keyboard.tap(escapeKey, flags: [])
+        }
+        let ended = nowNanos()
+        pause(0.5)
+        let left = screenshotWindows()
+        let programsLeft = screenshotPrograms()
+        print("  half a second after it was \(what): \(text(screenshotThings())); its programs running: \(programsLeft.joined(separator: ", "))")
+        // Where the program that takes the picture can be seen running, it tells whether the screenshot is over.
+        if programsPicking.contains("screencapture"), programsLeft.contains("screencapture") {
+            Report.notice("\(label): after a screenshot \(what)", "the screenshot was not over half a second later (its program was still running); not tried as meant")
+        } else {
+            let tab = tabNow()
+            Report.expect("\(label): ⌘Tab over the session, half a second after a screenshot was \(what), goes to the session",
+                          tab.handed == 1 && tab.released == 1 && !tab.acted,
+                          "presses \(tab.handed), releases \(tab.released), this Mac acted: \(tab.acted); the screenshot tool's windows then: \(text(left)); taps: \(tab.said)")
+        }
+        if !screenshotPrograms().contains("screencapture") {
+            let stayed = toolGone(within: 15).map { _ in String(format: "%.1f s", Double(nowNanos() - ended) / 1_000_000_000) }
+            Report.notice("\(label): the screenshot tool's window once a screenshot was \(what)",
+                          "a screenshot began: \(!picking.isEmpty) (programs: \(programsPicking.joined(separator: ", "))); half a second after it ended its screen-sized window was still listed: \(!left.isEmpty) (programs: \(programsLeft.joined(separator: ", "))); the window was gone \(stayed.map { $0 + " after the screenshot ended" } ?? "not within 15 s")")
+        } else {
+            Keyboard.tap(escapeKey, flags: [])
+            pause(0.4)
+            Keyboard.tap(escapeKey, flags: [])
+            _ = toolGone(within: 12)
+        }
+        if !panels(of: searchOwners).isEmpty { closePanels(of: searchOwners) }
+    }
+
+    // While the screenshot is still being picked, in a hold of ⌘ of its own. Which machine gets it depends on what
+    // the system says is under the pointer then (macOS 27 lays a shield of the tool's there); it must only be one.
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). ⌘Tab over the session, in a hold of ⌘ of its own, while a screenshot is being picked (\(label))")
+    guard ready() else {
+        Report.notice("\(label): ⌘Tab while a screenshot is being picked", "the receiver did not come to the front; not tried")
+        return
+    }
+    movePointer(to: Run.over)
+    pause(0.8)
+    screenshotShortcut(fourKey)
+    pause(1.2)
+    let picking = screenshotThings()
+    let programs = screenshotPrograms()
+    let tab = tabNow()
+    Report.notice("\(label): ⌘Tab in a hold of its own while a screenshot is being picked",
+                  "handed to the session \(tab.handed) times, this Mac acted: \(tab.acted); of the screenshot tool on screen: \(text(picking)); its programs running: \(programs.joined(separator: ", ")); taps: \(tab.said)")
+    Report.expect("\(label): a ⌘Tab pressed while a screenshot is being picked never works on both machines", !(tab.handed > 0 && tab.acted),
+                  "handed over \(tab.handed), this Mac acted: \(tab.acted)")
+    Keyboard.tap(escapeKey, flags: [])
+    pause(0.4)
+    Keyboard.tap(escapeKey, flags: [])
+    _ = toolGone(within: 12)
+    if !panels(of: searchOwners).isEmpty { closePanels(of: searchOwners) }
+}
+
 /// Command is let go before the key that went to the session. The key's release still has to reach the session
 /// app: once, and when the key really is let go. (The app looks after held keys twice a second here.)
 func commandUpFirst(_ label: String) {
     Run.number += 1
     print("\n=== \(clock()) \(Run.number). ⌘ let go before Tab (\(label))")
     let r = Run.receiver
-    _ = r.bringToFront()
+    ready()
     movePointer(to: Run.over)
     pause(0.8)
     r.setMark(); Run.taps.setMark()
@@ -1121,7 +1294,7 @@ func secureInputMidHold(_ label: String) {
     Run.number += 1
     print("\n=== \(clock()) \(Run.number). Secure Input comes on while Tab is down (\(label))")
     let r = Run.receiver
-    _ = r.bringToFront()
+    ready()
     movePointer(to: Run.over)
     pause(0.8)
     r.setMark(); Run.taps.setMark()
@@ -1196,7 +1369,7 @@ func slowTapBehind(_ label: String) {
     for then in ["Tab again", "Space while Tab is still down"] {
         var session = 0, here = 0
         for _ in 0..<6 {
-            guard r.bringToFront() else { continue }
+            guard ready() else { continue }
             movePointer(to: Run.over)
             pause(0.5)
             let windowsBefore = windowCounts()
@@ -1229,7 +1402,7 @@ func slowTapBehind(_ label: String) {
             } else {
                 parted.append("then \(then): handed over Tab \(tabs) of \(wanted.tabs), Space \(spaces) of \(wanted.spaces), this Mac acted: \(acted) (new: \(new.joined(separator: ", "))); taps: \(Run.taps.sinceMark.joined(separator: " | "))")
             }
-            if !panels(of: ["Spotlight", "Siri"]).isEmpty { closePanels(of: ["Spotlight", "Siri"]) }
+            if !panels(of: searchOwners).isEmpty { closePanels(of: searchOwners) }
         }
         rows.append("then \(then): session \(session), this Mac \(here)")
     }
@@ -1255,7 +1428,7 @@ func gapSeries(_ label: String) {
     for gap in gaps {
         var session = 0, here = 0, measured: [Double] = []
         for _ in 0..<5 {
-            guard r.bringToFront() else { continue }
+            guard ready() else { continue }
             movePointer(to: Run.over)
             pause(0.5)
             let before = windowCounts()
@@ -1362,6 +1535,7 @@ func runDriver() {
         commandUpFirst("key taps, posted to the process")
         slowTapBehind("key taps, posted to the process")
         secureInputMidHold("key taps, posted to the process")
+        afterScreenshot("key taps, posted to the process")
         stoppedMidHold("key taps, posted to the process")
     } else {
         Report.expect("the key taps start", false, Run.taps.lines().joined(separator: " | "))
