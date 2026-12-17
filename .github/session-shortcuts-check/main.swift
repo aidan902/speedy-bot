@@ -20,6 +20,8 @@ let marker: Int64 = KeyEventTap.marker
 let tabKey: CGKeyCode = 48, spaceKey: CGKeyCode = 49, commandKey: CGKeyCode = 55, shiftKey: CGKeyCode = 56
 let escapeKey: CGKeyCode = 53, qKey: CGKeyCode = 12, kKey: CGKeyCode = 40, fourKey: CGKeyCode = 21
 let sessionTitle = "ScreenConnect - RUNNER - Connected"
+/// The level of the pointer's own picture, when the system draws it as a window.
+let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
 
 func stamp() -> String { String(format: "%.3f", ProcessInfo.processInfo.systemUptime) }
 /// The time of day, as the system log writes it.
@@ -510,7 +512,7 @@ struct Seen {
 
     var dock: Bool { newHeld.contains { $0.hasPrefix("Dock ") } }
     /// What appeared that is neither the app switcher nor an ordinary window: Spotlight, under whatever name.
-    var panels: [String] { Array(Set(newHeld + newAfter)).filter { !$0.hasPrefix("Dock ") && !$0.contains(" layer=0 ") }.sorted() }
+    var panels: [String] { Array(Set(newHeld + newAfter)).filter { !$0.hasPrefix("Dock ") && !$0.contains(" layer=0 ") && !$0.contains(" layer=\(cursorLevel) ") }.sorted() }
     var spotlight: Bool { !panels.isEmpty }
     var panelOwners: Set<String> { Set(panels.compactMap { $0.components(separatedBy: " layer=").first }) }
     var switcher: Bool { dock || switchedAway }
@@ -525,6 +527,12 @@ enum Run {
     static var directory = NSTemporaryDirectory()
     static var over = CGPoint.zero
     static var beside = CGPoint.zero
+    static var latency = ""
+}
+
+/// The screenshot tool's big windows (its crosshair's overlay, its shield), under the names seen so far.
+func screenshotWindows() -> [Win] {
+    windows().filter { $0.alpha > 0.01 && $0.layer > 0 && $0.bounds.width >= 600 && ($0.owner == "Screenshot" || $0.owner.lowercased().contains("screencapture")) }
 }
 
 /// Closes this Mac's Spotlight (Escape, then a click beside the receiver's window if it is still there).
@@ -553,6 +561,8 @@ func hold(_ title: String, pointer: CGPoint?, keys: () -> Void, open: ((Seen) ->
     if !seen.inFront { print("  the receiver did not come to the front (in front: \(frontApp().name))") }
     if let pointer { movePointer(to: pointer) }
     pause(0.7)   // the controller looks at the app in front twice a second
+    let cursors = windows().filter { $0.layer >= cursorLevel && $0.alpha > 0.01 }
+    if !cursors.isEmpty { print("  the pointer's own picture is a window just now: \(cursors.map(\.text).joined(separator: "; "))") }
     let before = windowCounts()
     let front0 = frontApp()
     receiver.setMark()
@@ -577,6 +587,12 @@ func hold(_ title: String, pointer: CGPoint?, keys: () -> Void, open: ((Seen) ->
         print("  the taps said:")
         for line in Run.taps.sinceMark { print("    " + line) }
         if Run.taps.sinceMark.isEmpty { print("    (nothing)") }
+    }
+    // How long the system says the taps took, whenever that changes.
+    let latency = Run.taps.inSystem().map { "mask=0x\(String($0.mask, radix: 16)) avg=\($0.text.components(separatedBy: " avg=").last ?? "?")" }.joined(separator: "; ")
+    if !latency.isEmpty, latency != Run.latency {
+        print("  the taps' times, as the system lists them: \(latency)")
+        Run.latency = latency
     }
     open?(seen)
     if tidy, seen.spotlight { closePanels(of: seen.panelOwners) }
@@ -720,25 +736,40 @@ func details(_ label: String, direct: Bool) {
     })
     if !opened { Report.notice("\(label): this Mac's search open", "the search did not open, so this was not tried") }
 
-    // A screenshot in progress (⇧⌘4, then Space with ⌘ still down, which is ⌘Space by its flags).
-    seen = hold("⇧⌘4, then Space with ⌘ still down (\(label))", pointer: Run.over, keys: {
-        Keyboard.post(commandKey, down: true, flags: .maskCommand); pause(0.05)
-        Keyboard.post(shiftKey, down: true, flags: [.maskCommand, .maskShift]); pause(0.05)
-        Keyboard.tap(fourKey, flags: [.maskCommand, .maskShift])
-        Keyboard.post(shiftKey, down: false, flags: .maskCommand)
-        pause(1.2)
-        print("  on screen with the selection under way: \(windows().filter { $0.layer > 0 && $0.alpha > 0.01 && $0.owner != "Window Server" && $0.owner != "Dock" && $0.owner != "Control Center" }.prefix(6).map(\.text).joined(separator: "; "))")
-        Keyboard.tap(spaceKey, flags: .maskCommand)
-    }, tidy: false)
-    Keyboard.tap(escapeKey, flags: []); Keyboard.tap(escapeKey, flags: [])
-    pause(0.8)
-    let selecting = seen.newHeld.contains { $0.lowercased().contains("screencapture") }
-    if selecting {
-        Report.expect("\(label): Space during a screenshot selection is not sent to the session", r.handedOver("keyDown", spaceKey) == 0,
-                      "handed over \(r.handedOver("keyDown", spaceKey)); taps: \(Run.taps.sinceMark.joined(separator: " | "))")
-    } else {
-        Report.notice("\(label): screenshot selection", "no selection window appeared (\(seen.what)); Space was handed over \(r.handedOver("keyDown", spaceKey)) times; taps: \(Run.taps.sinceMark.joined(separator: " | "))")
+    // A screenshot in progress (⇧⌘4, then Space with ⌘ still down, which is ⌘Space by its flags). Space belongs to
+    // the screenshot: once its crosshair is up, and also when it follows so fast that nothing is on screen yet.
+    for (wait, what) in [(1.2, "once the crosshair is up"), (0.03, "at once")] {
+        seen = hold("⇧⌘4, then Space with ⌘ still down, \(what) (\(label))", pointer: Run.over, keys: {
+            Keyboard.post(commandKey, down: true, flags: .maskCommand); pause(0.05)
+            Keyboard.post(shiftKey, down: true, flags: [.maskCommand, .maskShift]); pause(0.05)
+            Keyboard.tap(fourKey, flags: [.maskCommand, .maskShift])
+            Keyboard.post(shiftKey, down: false, flags: .maskCommand)
+            usleep(useconds_t(wait * 1_000_000))
+            let tool = screenshotWindows()
+            Keyboard.tap(spaceKey, flags: .maskCommand)
+            print("  the screenshot tool's windows as Space went down: \(tool.isEmpty ? "none yet" : tool.map(\.text).joined(separator: "; "))")
+        }, tidy: false)
+        let selecting = !screenshotWindows().isEmpty || seen.newHeld.contains { $0.hasPrefix("Screenshot ") || $0.lowercased().contains("screencapture") }
+        let handed = r.handedOver("keyDown", spaceKey)
+        let said = Run.taps.sinceMark.joined(separator: " | ")
+        // Out of the screenshot again, and out of this Mac's search if the fast Space opened it.
+        var waited = 0
+        repeat {
+            Keyboard.tap(escapeKey, flags: [])
+            pause(0.5)
+            waited += 1
+        } while waited < 6 && !screenshotWindows().isEmpty
+        if !panels(of: ["Spotlight", "Siri"]).isEmpty { closePanels(of: ["Spotlight", "Siri"]) }
+        let left = screenshotWindows()
+        if !left.isEmpty { print("  the screenshot tool is still on screen: \(left.map(\.text).joined(separator: "; "))") }
+        if selecting {
+            Report.expect("\(label): Space after ⇧⌘4, \(what), is not sent to the session", handed == 0, "handed over \(handed); taps: \(said)")
+        } else {
+            Report.notice("\(label): screenshot, Space \(what)", "no screenshot began (\(seen.what)); Space was handed over \(handed) times; taps: \(said)")
+        }
     }
+    // And the session has its shortcuts back once the screenshot is over.
+    expectRemote(label + ", after the screenshots", tabKey)
 }
 
 /// The taps only exist while the session app is in front, and the key tap is only on while Command is held.
@@ -931,6 +962,89 @@ func counters() {
     let pid = Run.receiver.pid
     measure("4 posted to a process", { $0.postToPid(pid) }, source: .privateState)
     Report.notice("modifier-key counts", out.joined(separator: " | "))
+
+    // The taps ask the system which keys are down (a key that went down before the key tap was on). Does its
+    // answer follow keys that are entered the way this check enters them, and how soon?
+    let f19: CGKeyCode = 80
+    func isDown() -> Bool { CGEventSource.keyState(.hidSystemState, key: f19) }
+    var states: [String] = ["before: \(isDown())"]
+    Keyboard.post(f19, down: true, flags: [])
+    states.append("at once: \(isDown())")
+    usleep(1_000); states.append("after 1 ms: \(isDown())")
+    usleep(20_000); states.append("after 21 ms: \(isDown())")
+    Keyboard.post(f19, down: false, flags: [])
+    states.append("let go, at once: \(isDown())")
+    usleep(20_000); states.append("after 20 ms: \(isDown())")
+    Report.notice("the system's idea of a key entered here being down", states.joined(separator: ", "))
+    Report.expect("the system knows at once that a key entered here is down", states[1].hasSuffix("true") && states.last?.hasSuffix("false") == true, states.joined(separator: ", "))
+
+    // Is a tap really on (or off) by the time the call that asks for it returns?
+    if let probe = CGEvent.tapCreate(tap: .cghidEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: flagsMask,
+                                     callback: { _, _, event, _ in Unmanaged.passUnretained(event) }, userInfo: nil) {
+        func listed() -> Bool? { tapList().first { $0.pid == getpid() && $0.mask == flagsMask }?.enabled }
+        var followed = 0, tries = 0
+        var took: [Double] = []
+        for i in 0..<20 {
+            let on = i % 2 == 1
+            let start = nowNanos()
+            CGEvent.tapEnable(tap: probe, enable: on)
+            took.append(Double(nowNanos() - start) / 1_000)
+            tries += 1
+            if listed() == on { followed += 1 }
+            usleep(5_000)
+        }
+        CFMachPortInvalidate(probe)
+        Report.notice("switching a tap on and off", "the system's list had followed by the time the call returned \(followed) of \(tries) times; the call took \(Int(took.reduce(0, +) / Double(took.count))) µs on average, \(Int(took.max() ?? 0)) µs at most")
+    } else {
+        Report.notice("switching a tap on and off", "no tap could be made here; not tried")
+    }
+}
+
+/// ⌘, then Tab twice in the same hold, with less and less time between ⌘ and the first Tab. Whatever becomes of
+/// the first Tab, the second has to go the same way: one hold, one machine.
+func gapSeries(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). ⌘, then Tab twice, ever closer together (\(label))")
+    let r = Run.receiver
+    var rows: [String] = []
+    var parted: [String] = []
+    let gaps: [useconds_t] = [20_000, 10_000, 5_000, 3_000, 2_000, 1_000, 500, 200, 0]
+    for gap in gaps {
+        var session = 0, here = 0, measured: [Double] = []
+        for _ in 0..<5 {
+            guard r.bringToFront() else { continue }
+            movePointer(to: Run.over)
+            pause(0.5)
+            let before = windowCounts()
+            r.setMark(); Run.taps.setMark()
+            Keyboard.post(commandKey, down: true, flags: .maskCommand)
+            let start = nowNanos()
+            if gap > 0 { usleep(gap) }
+            measured.append(Double(nowNanos() - start) / 1_000)
+            Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.05)
+            Keyboard.post(tabKey, down: false, flags: .maskCommand); pause(0.12)
+            Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.05)
+            Keyboard.post(tabKey, down: false, flags: .maskCommand); pause(0.25)
+            let held = windowCounts()
+            Keyboard.post(commandKey, down: false, flags: [])
+            pause(0.6)
+            let handed = r.handedOver("keyDown", tabKey)
+            let acted = added(before, held).contains { $0.hasPrefix("Dock ") } || frontApp().pid != r.pid
+            if handed == 2, !acted {
+                session += 1
+            } else if handed == 0, acted {
+                here += 1
+            } else {
+                parted.append("\(gap) µs: handed over \(handed) of 2, this Mac acted: \(acted); taps: \(Run.taps.sinceMark.joined(separator: " | "))")
+            }
+        }
+        let average = measured.isEmpty ? 0 : measured.reduce(0, +) / Double(measured.count)
+        rows.append("\(gap) µs asked (\(Int(average)) µs measured): session \(session), this Mac \(here)")
+    }
+    for row in rows { print("  " + row) }
+    for line in parted { print("  PARTED " + line) }
+    Report.notice("\(label): ⌘ then Tab twice, by the time between ⌘ and the first Tab", rows.joined(separator: " | "))
+    Report.expect("\(label): two Tabs in one hold always go the same way, however close ⌘ and the first Tab are", parted.isEmpty, parted.joined(separator: " || "))
 }
 
 func runDriver() {
@@ -998,6 +1112,7 @@ func runDriver() {
         let deaf = doubts.filter { !$0.hasSuffix(" 1 in a row") }.count
         Report.expect("the taps never thought macOS was hiding the keyboard from them", deaf == 0, doubts.joined(separator: " | "))
         if !doubts.isEmpty { Report.notice("the watcher's own check", "said no \(doubts.count) times, \(deaf) of them twice or more in a row") }
+        gapSeries("key taps, posted to the process")
         stoppedMidHold("key taps, posted to the process")
     } else {
         Report.expect("the key taps start", false, Run.taps.lines().joined(separator: " | "))
@@ -1095,8 +1210,8 @@ func javaReceiver(directory: String) {
 }
 
 // A check that hangs must not hold the machine.
-DispatchQueue.global().asyncAfter(deadline: .now() + 780) {
-    print("gave up after thirteen minutes")
+DispatchQueue.global().asyncAfter(deadline: .now() + 900) {
+    print("gave up after fifteen minutes")
     for (title, text) in Report.notices { print("NOTICE \(title) :: \(text)") }
     for failure in Report.failures { print("FAILED \(failure)") }
     exit(3)
