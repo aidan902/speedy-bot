@@ -39,90 +39,69 @@ struct RoundToggle: View {
     }
 }
 
-/// The small window: a master switch, one switch per feature, and the options under each.
+/// The settings page, laid out like System Settings: one rounded card per feature with its switch on the right, and
+/// the feature's options as rows inside the card.
 struct MainView: View {
     @ObservedObject var state: AppState
 
-    private let inset: CGFloat = 56   // options line up under the feature titles
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
+        VStack(alignment: .leading, spacing: 16) {
+            Card { header.padding(14) }
             if !state.accessibilityGranted { permissionCard }
 
-            VStack(spacing: 0) {
-                FeatureRow(symbol: "photo.on.rectangle.angled", title: "Paste screenshots into \(state.pasteTargetNames)",
-                           detail: pasteDetail, isOn: $state.screenshotPaste)
-                if state.screenshotPaste { pasteOptions }
-                if state.screenshotPaste || state.saveScreenshots { normalActionOption }
-
-                Divider().padding(.leading, inset)
-                FeatureRow(symbol: "keyboard", title: "\(state.typingShortcutLabel) types into ScreenConnect",
-                           detail: "In a remote session, \(state.typingShortcutLabel) types your copied text key by key. Works on login screens where paste does not. Esc stops it.",
-                           isOn: $state.remoteTyping)
-                if state.remoteTyping { typingOptions }
-
-                Divider().padding(.leading, inset)
-                FeatureRow(symbol: "macwindow.badge.plus", title: "\(state.captureShortcutLabel) captures the ScreenConnect window",
-                           detail: "One press takes a screenshot of the whole session window, no dragging. It is then handled like any other screenshot. macOS asks for Screen Recording permission the first time.",
-                           isOn: $state.captureWindow)
-                if state.captureWindow {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Shortcut")
-                            Spacer()
-                            ShortcutRecorder(label: state.captureShortcutLabel,
-                                             resetLabel: state.captureShortcut == nil ? nil : WindowCaptureController.defaultShortcut.label) { state.setCaptureShortcut($0) }
-                        }
-                        HStack(spacing: 8) {
-                            RoundToggle(symbol: "checkmark", label: "Multi-capture: load into the LLM, don't send", isOn: $state.multiCapture, size: 22, emptyWhenOff: true)
-                            Text("Multi-capture: load into the LLM, don't send").lineLimit(1).minimumScaleFactor(0.85)
-                            Spacer(minLength: 0)
-                        }
-                        if state.multiCapture {
-                            Text("Each \(state.captureShortcutLabel) capture goes straight into the message box of \(state.pasteTargetNames) and focus comes back to ScreenConnect, so you can gather several, then send them yourself.")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
+            VStack(alignment: .leading, spacing: 14) {
+                Card {
+                    FeatureHeader(symbol: "photo.on.rectangle.angled", colour: .blue, title: "Paste screenshots into \(state.pasteTargetNames)",
+                                  detail: pasteDetail, isOn: $state.screenshotPaste)
+                    if state.screenshotPaste { pasteOptions }
+                    if state.screenshotPaste || state.saveScreenshots { normalActionOption }
                 }
-
-                Divider().padding(.leading, inset)
-                FeatureRow(symbol: "command", title: "Mac shortcuts in ScreenConnect sessions",
-                           detail: "With the pointer over a remote session, Mac shortcuts work there the way you expect. With the pointer anywhere else they work on this Mac as always.",
-                           isOn: $state.sessionShortcuts)
-                if state.sessionShortcuts { sessionShortcutOptions }
-
-                Divider().padding(.leading, inset)
-                FeatureRow(symbol: "folder.badge.plus", title: "Save screenshots for documentation",
-                           detail: "Every screenshot is also filed under SpeedyBot Documentation, in a folder named for the incident, as evidence or for internal and external write-ups.",
-                           isOn: $state.saveScreenshots)
-                if state.saveScreenshots { DocumentationRow(state: state, inset: inset) }
+                Card {
+                    FeatureHeader(symbol: "keyboard", colour: .purple, title: "\(state.typingShortcutLabel) types into ScreenConnect",
+                                  detail: "In a remote session, \(state.typingShortcutLabel) types your copied text key by key. Works on login screens where paste does not. Esc stops it.",
+                                  isOn: $state.remoteTyping)
+                    if state.remoteTyping { typingOptions }
+                }
+                if state.remoteTyping {
+                    Card { passwordOptions }
+                }
+                Card {
+                    FeatureHeader(symbol: "command", colour: .indigo, title: "Mac shortcuts in ScreenConnect sessions",
+                                  detail: "With the pointer over a remote session, Mac shortcuts work there the way you expect. Anywhere else they work on this Mac as always.",
+                                  isOn: $state.sessionShortcuts)
+                    if state.sessionShortcuts { sessionShortcutOptions }
+                }
+                Card {
+                    FeatureHeader(symbol: "macwindow.badge.plus", colour: .teal, title: "\(state.captureShortcutLabel) captures the ScreenConnect window",
+                                  detail: "One press takes a screenshot of the whole session window, no dragging. It is then handled like any other screenshot.",
+                                  isOn: $state.captureWindow)
+                    if state.captureWindow { captureOptions }
+                }
+                Card {
+                    FeatureHeader(symbol: "folder.badge.plus", colour: .orange, title: "Save screenshots for documentation",
+                                  detail: "Every screenshot is also filed under SpeedyBot Documentation, in a folder named for the incident.",
+                                  isOn: $state.saveScreenshots)
+                    if state.saveScreenshots { DocumentationRow(state: state, inset: 0) }
+                }
             }
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor)))
             .disabled(!state.masterEnabled)
             .opacity(state.masterEnabled ? 1 : 0.55)
 
-            HStack(spacing: 10) {
-                RoundToggle(symbol: "checkmark", label: "Open Speedy Bot at login",
-                            isOn: Binding(get: { state.launchAtLogin }, set: { state.setLaunchAtLogin($0) }), size: 22, emptyWhenOff: true)
-                Text("Open Speedy Bot at login")
-                Spacer()
+            Text("General").font(.headline).padding(.leading, 4).padding(.top, 4)
+            Card {
+                ToggleRow(title: "Open Speedy Bot at login", caption: state.loginItemNote,
+                          isOn: Binding(get: { state.launchAtLogin }, set: { state.setLaunchAtLogin($0) }))
+                RowDivider()
+                UpdateRow(state: state, updater: state.updater)
             }
-            if let note = state.loginItemNote {
-                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-
-            UpdateRow(state: state, updater: state.updater)
 
             HStack {
                 Spacer()
                 Button("Quit Speedy Bot") { NSApp.terminate(nil) }.controlSize(.small)
             }
         }
-        .padding(22)
-        .frame(maxWidth: 740, alignment: .leading)
+        .padding(24)
+        .frame(maxWidth: 760, alignment: .leading)
         .tint(.fmGreen)
     }
 
@@ -166,9 +145,9 @@ struct MainView: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button("Open Accessibility Settings") { state.requestAccessibility() }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var pasteDetail: String {
@@ -189,173 +168,257 @@ struct MainView: View {
         }
     }
 
-    private var pasteOptions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Text("Paste into").fixedSize()
+    @ViewBuilder private var pasteOptions: some View {
+        RowDivider()
+        OptionRow(title: "Paste into",
+                  caption: state.pasteTargets.contains(.grok) ? "Grok counts as the Grok app, or grok.com open in Safari, Chrome, Arc, Brave or Edge." : nil) {
+            HStack(spacing: 14) {
                 ForEach(PasteTarget.allCases) { target in
-                    HStack(spacing: 5) {
-                        RoundToggle(symbol: "checkmark", label: target.title, isOn: Binding(
-                            get: { state.pasteTargets.contains(target) },
-                            set: { on in if on { state.pasteTargets.insert(target) } else { state.pasteTargets.remove(target) } }
-                        ), size: 22, emptyWhenOff: true)
-                        Text(target.title).lineLimit(1).fixedSize()
-                    }
+                    Toggle(target.title, isOn: Binding(
+                        get: { state.pasteTargets.contains(target) },
+                        set: { on in if on { state.pasteTargets.insert(target) } else { state.pasteTargets.remove(target) } }
+                    )).toggleStyle(.checkbox)
                 }
-                Spacer(minLength: 0)
             }
-            if state.pasteTargets.contains(.grok) {
-                Text("Grok counts as the Grok app, or grok.com open in Safari, Chrome, Arc, Brave or Edge (there a screenshot is pasted and Return pressed).")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if state.pasteTargets.count > 1 {
-                PriorityRow(title: "Chat priority", items: state.chatPriority.filter(state.pasteTargets.contains), name: \.title) {
+        }
+        if state.pasteTargets.count > 1 {
+            RowDivider()
+            OptionRow(title: "Chat priority", caption: "With more than one open and no chat just used, screenshots go to the first. ← moves one up.") {
+                PriorityRow(title: "", items: state.chatPriority.filter(state.pasteTargets.contains), name: \.title) {
                     state.raisePriority($0, in: &state.chatPriority)
                 }
             }
-            if state.pasteTargets.contains(.grok) {
-                PriorityRow(title: "Grok in", items: installedPlaces, name: PasteTarget.placeName) {
-                    state.raisePriority($0, in: &state.placePriority)
-                }
+        }
+        if state.pasteTargets.contains(.grok) {
+            RowDivider()
+            OptionRow(title: "Grok in") {
+                PriorityRow(title: "", items: installedPlaces, name: PasteTarget.placeName) { state.raisePriority($0, in: &state.placePriority) }
             }
-            if state.pasteTargets.count > 1 || state.pasteTargets.contains(.grok) {
-                Text("When more than one is open and no chat was just used (or Auto LLM is off), screenshots go to the first. ← moves one up.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        RowDivider()
+        ToggleRow(title: "Auto LLM: paste into the chat app the pointer was last in",
+                  caption: state.autoMCP ? "A screenshot goes to whichever of \(state.pasteTargetNames) the pointer was last over." : nil,
+                  isOn: $state.autoMCP)
+        RowDivider()
+        OptionRow(title: "Paste when") {
+            Picker("Paste when", selection: $state.pasteTrigger) {
+                ForEach(PasteTrigger.allCases) { Text($0.title).tag($0) }
             }
-            HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "Auto LLM", isOn: $state.autoMCP, size: 22, emptyWhenOff: true)
-                Text("Auto LLM: paste into the chat app the pointer was last in").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            if state.autoMCP {
-                Text("A screenshot goes to whichever of the ticked apps (\(state.pasteTargetNames)) the pointer was last over.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Text("Paste when")
-                Spacer()
-                Picker("Paste when", selection: $state.pasteTrigger) {
-                    ForEach(PasteTrigger.allCases) { Text($0.title).tag($0) }
-                }
-                .labelsHidden().fixedSize()
-            }
-            if state.pasteTrigger == .hover {
-                HStack(spacing: 8) {
-                    RoundToggle(symbol: "checkmark", label: "Older screenshots need a double-click", isOn: $state.staleDoubleClick, size: 22, emptyWhenOff: true)
-                    Text("After")
+            .labelsHidden().fixedSize()
+        }
+        if state.pasteTrigger == .hover {
+            RowDivider()
+            OptionRow(title: "Older screenshots need a double-click",
+                      caption: state.staleDoubleClick ? "Moving onto the chat pastes a fresh screenshot; one that has waited longer only pastes when you double-click in it." : nil) {
+                HStack(spacing: 6) {
+                    Text("after").foregroundStyle(.secondary)
                     SecondsField(value: $state.staleAfterSeconds)
                         .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 48)
                         .disabled(!state.staleDoubleClick)
-                    Text("seconds, double-click to paste").lineLimit(1)
-                    Spacer(minLength: 0)
+                    Text("s").foregroundStyle(.secondary)
+                    Toggle("", isOn: $state.staleDoubleClick).toggleStyle(.switch).controlSize(.small).labelsHidden()
                 }
-                if state.staleDoubleClick {
-                    Text("Moving onto the chat pastes a fresh screenshot. One that has waited longer only pastes when you double-click in it.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "Auto-send screenshots", isOn: $state.autoSendFromSession, size: 22, emptyWhenOff: true)
-                Text("Auto-send screenshots").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            if state.autoSendFromSession {
-                Text("With a ScreenConnect session in front and \(state.pasteTargetNames) open on the same desktop, a screenshot is pasted and sent straight away. No pointer move, no Return. Anywhere else, it is sent as soon as it is pasted; with Auto LLM on too, it goes straight into the chat you were last in, without moving there. Nothing is sent while you have something typed in the message box (Claude's box cannot be checked).")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if state.pasteTrigger == .shortcut {
-                HStack {
-                    Text("Shortcut")
-                    Spacer()
-                    ShortcutRecorder(label: state.pasteShortcut?.label ?? "Click to set", resetLabel: nil) { state.setPasteShortcut($0) }
-                }
-                Text("The shortcut is only taken over while a screenshot is waiting. A mouse button set to send a keystroke works too.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 10)
+        RowDivider()
+        ToggleRow(title: "Auto-send screenshots",
+                  caption: state.autoSendFromSession ? "From a ScreenConnect session a screenshot is pasted and sent straight away. Anywhere else it is sent as soon as it is pasted; with Auto LLM on too, it goes straight into the chat you were last in. Nothing is sent while you have something typed in the message box." : nil,
+                  isOn: $state.autoSendFromSession)
+        if state.pasteTrigger == .shortcut {
+            RowDivider()
+            OptionRow(title: "Shortcut", caption: "Only taken over while a screenshot is waiting. A mouse button set to send a keystroke works too.") {
+                ShortcutRecorder(label: state.pasteShortcut?.label ?? "Click to set", resetLabel: nil) { state.setPasteShortcut($0) }
+            }
+        }
     }
 
-    private var normalActionOption: some View {
+    @ViewBuilder private var normalActionOption: some View {
+        RowDivider()
+        ToggleRow(title: "Also do my normal screenshot action",
+                  caption: state.keepNormalScreenshots
+                    ? "Screenshots still save where they always do and still pop up in the corner. The paste waits for the saved file: about 5 seconds while the corner preview is on."
+                    : "Off: screenshots go straight to the clipboard instead of being saved, so the paste is instant.",
+                  isOn: $state.keepNormalScreenshots)
+        if let note = state.screenshotNote { NoteRow(text: note, colour: .orange) }
+    }
+
+    @ViewBuilder private var typingOptions: some View {
+        RowDivider()
+        OptionRow(title: "Shortcut") {
+            ShortcutRecorder(label: state.typingShortcutLabel,
+                             resetLabel: state.typingShortcut == nil ? nil : HotKeySpec.defaultLabel) { state.setTypingShortcut($0) }
+        }
+        RowDivider()
+        ToggleRow(title: "Computer paste: ⌘V types this Mac's clipboard",
+                  caption: "In the session window you are working in, wherever the pointer is. On Windows, ⌘ is kept from opening the Start menu. In ScreenConnect's chat, ⌘V still pastes as usual.",
+                  isOn: $state.computerPaste)
+    }
+
+    @ViewBuilder private var passwordOptions: some View {
+        CardTitle(symbol: "key.fill", colour: .blue, title: "1Password passwords",
+                  detail: "\(state.passwordShortcutLabel) in a session (or the keypad's Password key) opens your logins beside the session, the likeliest first. Click one to type it.")
+        RowDivider()
+        OptionRow(title: "Shortcut", caption: "⌘ or ⌥ need ⇧ or ⌃ with them, or Windows opens a menu.") {
+            ShortcutRecorder(label: state.passwordShortcutLabel,
+                             resetLabel: state.passwordShortcut == nil ? nil : HotKeySpec.defaultPasswordLabel) { state.setPasswordShortcut($0) }
+        }
+        RowDivider()
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                RoundToggle(symbol: "checkmark", label: "Also do my normal screenshot action", isOn: $state.keepNormalScreenshots, size: 22, emptyWhenOff: true)
-                Text("Also do my normal screenshot action")
-            }
-            Text(state.keepNormalScreenshots
-                 ? "Screenshots still save where they always do and still pop up in the corner. The paste waits for the saved file: about 5 seconds while the corner preview is on."
-                 : "Off: screenshots go straight to the clipboard instead of being saved, so the paste is instant.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let note = state.screenshotNote {
-                Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
-    }
-
-    private var sessionShortcutOptions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "⌘Space: Spotlight", isOn: $state.sessionSpotlight, size: 22, emptyWhenOff: true)
-                Text("⌘Space: Spotlight").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "⌘Tab: the app switcher", isOn: $state.sessionAppSwitcher, size: 22, emptyWhenOff: true)
-                Text("⌘Tab: the app switcher (⇧⌘Tab goes back)").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "Windows sessions: Mac shortcuts", isOn: $state.sessionWindowsKeys, size: 22, emptyWhenOff: true)
-                Text("Windows sessions: ⌘C is Ctrl+C, ⌘Tab Alt+Tab, ⌘Q Alt+F4…").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            Text("Where the pointer is when you press ⌘ decides, until you let go of it. On a session to a Mac, ⌘Space and ⌘Tab open Spotlight and the app switcher there. On a session to Windows, ⌘ works as Ctrl (⌘C, ⌘X, ⌘A, ⌘Z, ⌘S, ⌘F…), ⇧⌘Z is Ctrl+Y, ⌘Tab is Alt+Tab, ⌘Q is Alt+F4, ⌘Space opens Windows search, ⌘← and ⌘→ go to the start and end of the line, ⌘↑ and ⌘↓ to the top and bottom, and ⌥← and ⌥→ jump a word; ⌘ or ⌥ pressed on its own sends nothing. Each machine is read off its screen the first time; until it is known, keys go to it as they always did. If it is not recognised, or recognised wrong, choose Windows or Mac for it in the menu bar. With a session in full screen, move the pointer to the top edge to use these on this Mac.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let note = state.sessionShortcutsNote {
-                Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
-    }
-
-    private var typingOptions: some View {
-        VStack(spacing: 8) {
             HStack {
-                Text("Shortcut")
+                Text("Panel rows")
                 Spacer()
-                ShortcutRecorder(label: state.typingShortcutLabel,
-                                 resetLabel: state.typingShortcut == nil ? nil : HotKeySpec.defaultLabel) { state.setTypingShortcut($0) }
-            }
-            HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "Computer paste", isOn: $state.computerPaste, size: 22, emptyWhenOff: true)
-                Text("Computer paste: ⌘V in a session types this Mac's clipboard").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            Text("Follows the session window you are working in, wherever the pointer is. On Windows, ⌘ is kept from opening the Start menu. In ScreenConnect's chat, ⌘V still pastes as usual.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack {
-                Text("1Password password")
-                Spacer()
-                ShortcutRecorder(label: state.passwordShortcutLabel,
-                                 resetLabel: state.passwordShortcut == nil ? nil : HotKeySpec.defaultPasswordLabel) { state.setPasswordShortcut($0) }
-            }
-            HStack(spacing: 8) {
-                PriorityRow(title: "Panel rows", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
                 if state.passwordSlots != PanelSlot.defaultOrder {
                     Button("Reset") { state.resetPasswordSlots() }.buttonStyle(.link)
                         .help("Back to Password, Login info, Username, Username + Password")
                 }
             }
+            PriorityRow(title: "", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
             Text("Click an arrow to move the item to its right one place left. In the panel, right-click a button and choose Move Left or Move Right.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("In a session: the keypad's Password key from the keyboard. Search the 1Password on this Mac; press it again (or Return) to type the chosen password. Click the shortcut to choose your own (⌘ or ⌥ need ⇧ or ⌃ with them, or Windows opens a menu).")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    @ViewBuilder private var sessionShortcutOptions: some View {
+        RowDivider()
+        ToggleRow(title: "⌘Space: Spotlight on a Mac session", isOn: $state.sessionSpotlight)
+        RowDivider()
+        ToggleRow(title: "⌘Tab: the app switcher (⇧⌘Tab goes back)", isOn: $state.sessionAppSwitcher)
+        RowDivider()
+        ToggleRow(title: "Windows sessions: ⌘C is Ctrl+C, ⌘Tab Alt+Tab, ⌘Q Alt+F4…",
+                  caption: "⌘ works as Ctrl, ⇧⌘Z is Ctrl+Y, ⌘Space opens Windows search, ⌘← ⌘→ go to the start and end of the line, ⌥← ⌥→ jump a word; ⌘ or ⌥ alone sends nothing.",
+                  isOn: $state.sessionWindowsKeys)
+        NoteRow(text: "Where the pointer is when you press ⌘ decides, until you let go. Each machine is recognised from its screen the first time; until then keys go to it as they always did. If one is not recognised, choose Windows or Mac for it in the menu bar. In full screen, move the pointer to the top edge to use these on this Mac.", colour: .secondary)
+        if let note = state.sessionShortcutsNote { NoteRow(text: note, colour: .orange) }
+    }
+
+    @ViewBuilder private var captureOptions: some View {
+        RowDivider()
+        OptionRow(title: "Shortcut", caption: "macOS asks for Screen Recording permission the first time.") {
+            ShortcutRecorder(label: state.captureShortcutLabel,
+                             resetLabel: state.captureShortcut == nil ? nil : WindowCaptureController.defaultShortcut.label) { state.setCaptureShortcut($0) }
+        }
+        RowDivider()
+        ToggleRow(title: "Multi-capture: load into the LLM, don't send",
+                  caption: state.multiCapture ? "Each \(state.captureShortcutLabel) capture goes straight into the message box of \(state.pasteTargetNames) and focus comes back to ScreenConnect, so you can gather several, then send them yourself." : nil,
+                  isOn: $state.multiCapture)
+    }
+}
+
+// MARK: System Settings-style building blocks
+
+extension Color {
+    /// A card's fill: white on the light page, a lighter grey on the dark one (as System Settings draws its groups).
+    static let cardFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.055) : NSColor.white
+    })
+}
+
+/// A rounded group of rows.
+private struct Card<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.cardFill))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+    }
+}
+
+/// A coloured rounded square with a white symbol, as System Settings marks its rows.
+private struct SettingsIcon: View {
+    let symbol: String
+    let colour: Color
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            .frame(width: 30, height: 30)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(colour.gradient))
+    }
+}
+
+/// A card's first row: icon, title, a line on what it does, and the feature's switch on the right.
+private struct FeatureHeader: View {
+    let symbol: String
+    let colour: Color
+    let title: String
+    let detail: String
+    @Binding var isOn: Bool
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            SettingsIcon(symbol: symbol, colour: colour)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Toggle(title, isOn: $isOn).toggleStyle(.switch).labelsHidden()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+}
+
+/// A card's first row without a switch of its own.
+private struct CardTitle: View {
+    let symbol: String
+    let colour: Color
+    let title: String
+    let detail: String
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            SettingsIcon(symbol: symbol, colour: colour)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+}
+
+/// The thin line between a card's rows.
+private struct RowDivider: View {
+    var body: some View { Divider().padding(.leading, 14) }
+}
+
+/// A row: its label (and a grey line under it) on the left, its control on the right.
+private struct OptionRow<Trailing: View>: View {
+    let title: String
+    var caption: String? = nil
+    @ViewBuilder var trailing: Trailing
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let caption { Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 12)
+            trailing
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+    }
+}
+
+/// A row with a switch on the right.
+private struct ToggleRow: View {
+    let title: String
+    var caption: String? = nil
+    @Binding var isOn: Bool
+    var body: some View {
+        OptionRow(title: title, caption: caption) {
+            Toggle(title, isOn: $isOn).toggleStyle(.switch).controlSize(.small).labelsHidden()
+        }
+    }
+}
+
+/// A line of small text inside a card (a note on the rows above it).
+private struct NoteRow: View {
+    let text: String
+    var colour: Color = .secondary
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(colour).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.bottom, 10).padding(.top, 2)
     }
 }
 
@@ -486,21 +549,15 @@ private struct UpdateRow: View {
     @ObservedObject var updater: Updater
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                RoundToggle(symbol: "checkmark", label: "Update automatically", isOn: $state.autoUpdate, size: 22, emptyWhenOff: true)
-                Text("Update automatically")
-                Spacer()
-                Button("Check Now") { updater.check(userAsked: true) }.controlSize(.small)
+        VStack(alignment: .leading, spacing: 0) {
+            OptionRow(title: "Update automatically", caption: updater.status.isEmpty ? nil : updater.status) {
+                HStack(spacing: 10) {
+                    Button("Check Now") { updater.check(userAsked: true) }.controlSize(.small)
+                    Toggle("Update automatically", isOn: $state.autoUpdate).toggleStyle(.switch).controlSize(.small).labelsHidden()
+                }
             }
-            HStack(spacing: 10) {
-                RoundToggle(symbol: "checkmark", label: "Include beta versions", isOn: $state.betaUpdates, size: 22, emptyWhenOff: true)
-                Text("Include beta versions")
-                Spacer()
-            }
-            if !updater.status.isEmpty {
-                Text(updater.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            RowDivider()
+            ToggleRow(title: "Include beta versions", isOn: $state.betaUpdates)
         }
     }
 }
@@ -513,16 +570,17 @@ private struct DocumentationRow: View {
     @FocusState private var editing: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Incident")
+        VStack(alignment: .leading, spacing: 0) {
+            RowDivider()
+            OptionRow(title: "Incident") {
                 TextField(Incident.placeholder, text: $draft)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.roundedBorder).frame(width: 240)
                     .focused($editing)
                     .onSubmit { commit() }
                     .onChange(of: editing) { isEditing in if !isEditing { commit() } }
                     .onChange(of: draft) { text in if text != state.incident { state.incidentDraft = text } }
             }
+            RowDivider()
             HStack(spacing: 8) {
                 Image(systemName: "folder").foregroundStyle(.secondary)
                 Text(folderText).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -530,8 +588,8 @@ private struct DocumentationRow: View {
                 Button("Open") { state.openDocsFolder() }.controlSize(.small)
                 Button("Change…") { state.chooseDocsRoot() }.controlSize(.small)
             }
+            .padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
         .onAppear { draft = state.incident }
         .onChange(of: state.incident) { draft = $0 }
     }
@@ -545,25 +603,6 @@ private struct DocumentationRow: View {
     private func commit() {
         state.setIncident(draft)
         draft = state.incident
-    }
-}
-
-private struct FeatureRow: View {
-    let symbol: String
-    let title: String
-    let detail: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            RoundToggle(symbol: symbol, label: title, isOn: $isOn)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
     }
 }
 
@@ -602,10 +641,10 @@ final class MainWindowController {
     }
 
     /// Draws one page at the window's standard size without showing anything (for the README and checks).
-    @MainActor static func snapshot(state: AppState, page: MainPage, to url: URL) -> Bool {
+    @MainActor static func snapshot(state: AppState, page: MainPage, to url: URL, height: CGFloat? = nil) -> Bool {
         state.page = page
         let host = NSHostingView(rootView: MainWindowContent(state: state).background(Color(nsColor: .windowBackgroundColor)))
-        host.frame = NSRect(origin: .zero, size: MainWindowContent.defaultSize)
+        host.frame = NSRect(origin: .zero, size: NSSize(width: MainWindowContent.defaultSize.width, height: height ?? MainWindowContent.defaultSize.height))
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -630,7 +669,7 @@ private struct PriorityRow<Item: Hashable>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title).fixedSize()
+            if !title.isEmpty { Text(title).fixedSize() }
             ForEach(Array(items.enumerated()), id: \.element) { index, item in
                 if index > 0 {
                     Button { raise(item) } label: { Image(systemName: "arrow.left") }
@@ -640,7 +679,7 @@ private struct PriorityRow<Item: Hashable>: View {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(index == 0 ? Color.controlOn.opacity(0.18) : Color.primary.opacity(0.06), in: Capsule())
             }
-            Spacer(minLength: 0)
+            if !title.isEmpty { Spacer(minLength: 0) }
         }
     }
 }

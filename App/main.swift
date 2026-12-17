@@ -1230,7 +1230,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), CommandLine
 for (flag, page) in [("--snapshot", MainPage.switches), ("--snapshot-ping", MainPage.multiPing)] {
     if let i = CommandLine.arguments.firstIndex(of: flag), CommandLine.arguments.count > i + 1 {
         _ = NSApplication.shared
-        exit(MainWindowController.snapshot(state: AppState(), page: page, to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) ? 0 : 1)
+        // An optional height after the path draws more of a long page (for checks).
+        let height = CommandLine.arguments.count > i + 2 ? Double(CommandLine.arguments[i + 2]).map { CGFloat($0) } : nil
+        exit(MainWindowController.snapshot(state: AppState(), page: page, to: URL(fileURLWithPath: CommandLine.arguments[i + 1]), height: height) ? 0 : 1)
     }
 }
 
