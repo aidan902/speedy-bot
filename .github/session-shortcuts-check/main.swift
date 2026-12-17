@@ -336,11 +336,15 @@ let flagsMask: UInt64 = 1 << UInt64(CGEventType.flagsChanged.rawValue)
 
 enum Keyboard {
     static let source = CGEventSource(stateID: .hidSystemState)
+    /// Stamp the keys entered from here on in the clock's ticks, the way keys from the keyboard itself are reported
+    /// to reach the taps on Apple silicon. (Keys a program enters come stamped in nanoseconds.)
+    static var stampInTicks = false
     /// One key event, entered where the keyboard's own events enter.
     static func post(_ key: CGKeyCode, down: Bool, flags: CGEventFlags, repeating: Bool = false) {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else { print("  (could not make a key event)"); return }
         event.flags = flags
         if repeating { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        if stampInTicks { event.timestamp = mach_absolute_time() }
         event.post(tap: .cghidEventTap)
     }
     static func tap(_ key: CGKeyCode, flags: CGEventFlags) {
@@ -1017,6 +1021,84 @@ func takenKeyCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
     return Unmanaged.passUnretained(event)
 }
 
+/// The stamps a tap in front of all others sees on presses of F19. (Filled in and read on the main thread only.)
+enum Stamps {
+    static var seen: [UInt64] = []
+}
+
+func stampCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if type == .keyDown, event.getIntegerValueField(.keyboardEventKeycode) == 80 { Stamps.seen.append(event.timestamp) }
+    return Unmanaged.passUnretained(event)
+}
+
+/// Keys from the keyboard itself are reported to reach the taps stamped in the clock's ticks on Apple silicon (41.67
+/// ns each); keys a program enters come stamped in nanoseconds. Read in the wrong unit, every key from the keyboard
+/// would look old, and a key that comes too late stays on this Mac. A ⌘Tab stamped in ticks has to work as well.
+func ticksStamped(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). Keys stamped in the clock's ticks (\(label))")
+    var timebase = mach_timebase_info_data_t()
+    _ = mach_timebase_info(&timebase)
+    // First: does a stamp put on a key before it is entered reach the taps as it was?
+    Stamps.seen = []
+    var kept = false
+    var said = "no tap could be made here"
+    if let watch = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: keyMask,
+                                     callback: stampCallback, userInfo: nil) {
+        let source = CFMachPortCreateRunLoopSource(nil, watch, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        pause(0.1)
+        let before = mach_absolute_time()
+        Keyboard.stampInTicks = true
+        Keyboard.tap(80, flags: [])
+        Keyboard.stampInTicks = false
+        let after = mach_absolute_time()
+        pause(0.2)
+        CGEvent.tapEnable(tap: watch, enable: false)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        CFMachPortInvalidate(watch)
+        if let stamp = Stamps.seen.first {
+            kept = stamp >= before && stamp <= after
+            said = "a key stamped between \(before) and \(after) in ticks (a tick is \(timebase.numer)/\(timebase.denom) ns) reached a tap stamped \(stamp), \(kept ? "as it was" : "stamped anew"); nanoseconds since startup: \(nowNanos())"
+        } else {
+            said = "the tap saw no key"
+        }
+    }
+    Report.notice("\(label): a key's stamp on its way to the taps", said)
+    guard kept, timebase.numer != timebase.denom else {
+        Report.notice("\(label): a shortcut stamped in the clock's ticks", kept ? "a tick is a nanosecond here, so this says nothing new" : "not tried as meant: the stamp did not reach the taps as it was")
+        return
+    }
+    Keyboard.stampInTicks = true
+    expectRemote(label + ", stamped in the clock's ticks", tabKey)
+    expectLocal(label + ", stamped in the clock's ticks", spaceKey, pointer: Run.beside, why: "with the pointer beside the session")
+    Keyboard.stampInTicks = false
+}
+
+/// While `--check-session-keys` runs from Terminal, the app leaves the shortcuts to it: the check says so every
+/// second. Once it says it is done, or has not been heard from for a few seconds, the app takes them back.
+func checkStepsAside(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). A check run from Terminal (\(label))")
+    @Sendable func say(_ what: String) {
+        DistributedNotificationCenter.default().postNotificationName(SessionShortcutsController.checkNotice, object: what, userInfo: nil, deliverImmediately: true)
+    }
+    say("running")
+    let beat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in say("running") }
+    pause(0.8)
+    expectLocal(label + ", while a check from Terminal runs", tabKey, pointer: Run.over, why: "over the session while a check from Terminal runs")
+    beat.invalidate()
+    let notes = Run.taps.lines().filter { $0.contains("note ") }
+    Report.expect("\(label): the window says that a check from Terminal has the shortcuts", notes.contains { $0.contains("check run from Terminal") }, notes.suffix(3).joined(separator: " | "))
+    say("done")
+    pause(0.8)
+    expectRemote(label + ", once the check from Terminal is done", tabKey)
+    // A check that stops without a word (Control-C) is let go of a few seconds later.
+    say("running")
+    pause(4.5)
+    expectRemote(label + ", a few seconds after a check from Terminal was last heard from", tabKey)
+}
+
 /// What the system counts, against what reaches a tap where the keyboard's events enter.
 func counters() {
     Run.number += 1
@@ -1499,6 +1581,8 @@ func runDriver() {
     // --- The controller, as the app runs it.
     if Run.taps.launch(mode: "controller", delivery: "process", client: 0, directory: directory) {
         basics("the app's controller")
+        ticksStamped("the app's controller")
+        checkStepsAside("the app's controller")
         lifetime("the app's controller", other: textEdit)
         details("the app's controller", direct: false)
         commandUpFirst("the app's controller")
@@ -1517,6 +1601,7 @@ func runDriver() {
     _ = receiver.bringToFront()
     if Run.taps.launch(mode: "direct", delivery: "process", client: receiver.pid, directory: directory) {
         basics("key taps, posted to the process")
+        ticksStamped("key taps, posted to the process")
         details("key taps, posted to the process", direct: true)
         let took = Run.taps.lines().compactMap { line -> Double? in
             guard line.contains(" decide "), let part = line.components(separatedBy: "took=").last?.components(separatedBy: "ms").first else { return nil }
