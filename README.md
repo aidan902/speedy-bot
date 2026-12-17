@@ -12,17 +12,18 @@ A small Mac app for techs who live in ScreenConnect and ChatGPT. It removes the 
    With the pointer trigger you can also set an age limit: a screenshot that has waited longer than, say, 30 seconds no longer pastes by itself and needs a double-click.
 2. **Cmd+Shift+V types into ScreenConnect.** In a remote session, the shortcut types your copied text into the remote machine key by key. It works on login screens and prompts where paste does not. Esc stops it. You can record a different shortcut.
 3. **Cmd+Shift+2 captures the ScreenConnect window.** One press takes a screenshot of the whole session window, no dragging, and handles it like any other screenshot. macOS asks for the Screen Recording permission the first time. You can record a different shortcut.
-4. **Screenshots filed by incident (optional).** Switch on "Save screenshots for documentation", give it the incident number, and every screenshot is also saved as
+4. **Cmd+Space and Cmd+Tab go to the remote machine (optional).** macOS keeps both for itself: Spotlight and the app switcher open on your Mac, and the session never sees the keys. Switch on "Send ⌘Space and ⌘Tab to the ScreenConnect session" and the pointer decides. With a session in front and the pointer over its window, Cmd+Space opens Spotlight on the remote Mac and Cmd+Tab (Cmd+Shift+Tab to go back) switches apps there. With the pointer anywhere else, both work on your Mac as always. Each shortcut can be switched off on its own. Off until you turn it on.
+5. **Screenshots filed by incident (optional).** Switch on "Save screenshots for documentation", give it the incident number, and every screenshot is also saved as
    `~/Documents/SpeedyBot Documentation/#INC - 12,345/#INC - 12,345 2026-09-30 at 11.04.12.png`.
 
-5. **Multi Ping.** A second page of the window (sidebar > Multi Ping). Ping several devices from the remote machine, each in its own PowerShell window, without typing on the remote side:
+6. **Multi Ping.** A second page of the window (sidebar > Multi Ping). Ping several devices from the remote machine, each in its own PowerShell window, without typing on the remote side:
    - **Read from session** types one PowerShell line into the session that prints the machine's address, network size and gateway, and reads the answer back (through ScreenConnect's clipboard sharing, or straight off the screen). Or type the address in yourself.
    - Type the devices as a list, one per line, only the end of each address: `.1`, `.3`, or `.36.200` for the other half of a /23. Ranges (`.10-.20`) and full addresses work too. Beside the list, every address is shown with the exact command line it gets.
    - Pick the command: `ping -t`, `ping`, `tracert`, `pathping`, `nslookup`, a port check with `Test-NetConnection`, `arp -a` for the MAC address, or your own line with `{ip}` in it. With **Apply to all** ticked every device gets it; untick it and each row has its own menu. Each row also has a check box: untick a device to leave it out this time without deleting it.
    - **Open N PowerShell windows** brings the session to the front and opens every window at once, then tiles the new windows side by side or stacked (your choice). A plain PowerShell window is opened through the Run dialog (Win+R) and the script is pasted into it from ScreenConnect's shared clipboard; Speedy Bot presses Return only after it has seen on screen that the pasted text is its own, and types the script instead when the clipboard is not shared (the Run dialog itself only takes 259 characters). The PowerShell that runs is shown on the page. Esc stops the typing. If Win+R does not reach your remote, switch to "the PowerShell window that is in front".
    - **UniFi.** With your UniFi Network controller and an API key under Settings…, the page notes which site, switch and port the remote machine is on (and labels the devices you ping with what UniFi calls them). The key is kept in your keychain. Create one in UniFi Network under Settings › Control Plane › Integrations.
 
-6. **Control from outside: a Logitech keypad key, Shortcuts or a script.** Speedy Bot answers `speedybot://` links:
+7. **Control from outside: a Logitech keypad key, Shortcuts or a script.** Speedy Bot answers `speedybot://` links:
 
    | Link | What it does |
    |---|---|
@@ -86,6 +87,12 @@ Tick **Also do my normal screenshot action** to change none of that. Screenshots
 - Inside a Windows remote, ordinary paste is Control+V. Cmd+V there is the Windows key.
 - Typing stops if you press Esc, hold Cmd/Control/Option, switch away from the session, or the ScreenConnect chat window takes focus.
 - Multi Ping needs the remote desktop to be unlocked, with nothing waiting for input: whatever it types goes wherever the remote's keyboard focus is. It opens windows at a fixed pace; tick "Slow remote" for a machine that takes its time.
+- Cmd+Space and Cmd+Tab for the session:
+  - Where the pointer is when you press the shortcut decides, and that holds until you let go of Cmd. So Cmd+Tab, Tab, Tab is one trip through one machine's app switcher.
+  - The session window has to be the one you are working in. With ScreenConnect's Chat window in front, or the pointer over another app's window, the shortcuts stay on your Mac.
+  - With a session filling the whole screen the pointer is always over it, so both shortcuts always go to the remote. Move the pointer to another display, or switch Speedy Bot off from the menu bar, to get your own back.
+  - On a Windows remote Cmd is the Windows key: Cmd+Tab opens Task View and Cmd+Space changes the keyboard language. Alt+Tab there is Option+Tab, with or without Speedy Bot.
+  - Only these two shortcuts are passed on. Screenshots (Cmd+Shift+3, 4, 5), Mission Control and the rest stay on your Mac.
 
 ## Update
 
@@ -117,4 +124,5 @@ That builds a universal Release app into `~/Library/Caches/speedy-bot-build`. Wi
 
 - A screenshot sent to the clipboard is a single item of type `public.png`. Speedy Bot polls the clipboard's change counter (it does not read the contents), and when it sees that shape it waits for the trigger, brings the ChatGPT window forward and presses Cmd+V. In "normal screenshot action" mode it watches the screenshot folder for files carrying the system's screenshot tag instead.
 - Cmd+Shift+V is a system hotkey that is only registered while ScreenConnect is the front app, so the shortcut keeps its normal meaning everywhere else. The text is sent as real key presses using the current keyboard layout.
+- Cmd+Space and Cmd+Tab are taken by macOS before the app in front sees them. While a ScreenConnect session is the front app (and only then), Speedy Bot watches key presses with an event tap, which is what the Accessibility permission allows. When one of the two shortcuts is pressed with the pointer over the session window, that key is taken out of this Mac's key stream and handed straight to the ScreenConnect app, which sends it on like any other key. Every other key passes through untouched, and nothing is recorded.
 - The log (`log show --predicate 'subsystem == "net.fm.speedybot"'`) records what happened, never clipboard contents or lengths.

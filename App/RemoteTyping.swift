@@ -279,7 +279,12 @@ final class RemoteTypingController {
 
     // MARK: 1Password
 
-    private lazy var picker = PasswordPicker()
+    private lazy var picker: PasswordPicker = {
+        let picker = PasswordPicker()
+        // The search holds the keyboard while the session stays in front: ⌘Space and ⌘Tab are left alone meanwhile.
+        picker.onOpenChange = { [weak self] open in self?.state.passwordSearchChanged(open: open) }
+        return picker
+    }()
     /// A pick is being fetched and the session brought back: Esc (or switching Speedy Bot off) still stops it.
     private var pickInFlight = false
     /// What a "let go of the keys" note tells the tech to press again.

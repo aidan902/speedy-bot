@@ -66,6 +66,10 @@ enum SpeedyShared {
     static let staleAfterKey = "staleAfterSeconds"
     /// One shortcut captures the whole ScreenConnect session window.
     static let captureWindowKey = "captureWindow"
+    /// ⌘Space and ⌘Tab go to the remote machine while the pointer is over the ScreenConnect session, and which of the two.
+    static let sessionShortcutsKey = "sessionShortcuts"
+    static let sessionSpotlightKey = "sessionSpotlight"
+    static let sessionAppSwitcherKey = "sessionAppSwitcher"
     /// Install new versions by themselves; and whether beta versions count.
     static let autoUpdateKey = "autoUpdate"
     static let betaUpdatesKey = "betaUpdates"

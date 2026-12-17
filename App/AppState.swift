@@ -72,6 +72,19 @@ final class AppState: ObservableObject {
     }
     /// One shortcut captures the whole ScreenConnect session window.
     @Published var captureWindow: Bool { didSet { changed(SpeedyShared.captureWindowKey, captureWindow) } }
+    /// ⌘Space and ⌘Tab go to the remote machine while the pointer is over the ScreenConnect session.
+    @Published var sessionShortcuts: Bool { didSet { changed(SpeedyShared.sessionShortcutsKey, sessionShortcuts) } }
+    /// Which of the two: ⌘Space (Spotlight), ⌘Tab (the app switcher, with ⇧⌘Tab to go back).
+    @Published var sessionSpotlight: Bool { didSet { changed(SpeedyShared.sessionSpotlightKey, sessionSpotlight) } }
+    @Published var sessionAppSwitcher: Bool { didSet { changed(SpeedyShared.sessionAppSwitcherKey, sessionAppSwitcher) } }
+    /// "⌘Space and ⌘Tab", or the one of them that is ticked.
+    var sessionShortcutsLabel: String {
+        switch (sessionSpotlight, sessionAppSwitcher) {
+        case (true, false): return "⌘Space"
+        case (false, true): return "⌘Tab"
+        default: return "⌘Space and ⌘Tab"
+        }
+    }
     /// Install new versions automatically, and whether beta versions count as new versions.
     @Published var autoUpdate: Bool { didSet { changed(SpeedyShared.autoUpdateKey, autoUpdate) } }
     @Published var betaUpdates: Bool { didSet { changed(SpeedyShared.betaUpdatesKey, betaUpdates) } }
@@ -151,6 +164,7 @@ final class AppState: ObservableObject {
     private lazy var screenshot = ScreenshotPasteController(state: self)
     private lazy var typer = RemoteTypingController(state: self)
     private lazy var capture = WindowCaptureController(state: self)
+    private lazy var sessionKeys = SessionShortcutsController()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var reloading = false
     private var permissionTimer: Timer?
@@ -160,6 +174,10 @@ final class AppState: ObservableObject {
         staleDoubleClick = SpeedyShared.bool(SpeedyShared.staleDoubleClickKey, default: true)
         staleAfterSeconds = min(max(SpeedyShared.defaults.object(forKey: SpeedyShared.staleAfterKey) as? Int ?? 30, 1), 1800)
         captureWindow = SpeedyShared.bool(SpeedyShared.captureWindowKey, default: true)
+        // Off until the tech asks for it: it changes what ⌘Space and ⌘Tab do while a session is in front.
+        sessionShortcuts = SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false)
+        sessionSpotlight = SpeedyShared.bool(SpeedyShared.sessionSpotlightKey, default: true)
+        sessionAppSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -259,6 +277,7 @@ final class AppState: ObservableObject {
         typer.setEnabled(false)
         typer.setPasswordEnabled(false)
         capture.setEnabled(false)
+        sessionKeys.setShortcuts([])
         ScreencapturePrefs.restore()
         SpeedyShared.defaults.set(false, forKey: SpeedyShared.appRunningKey)
         reloadControl()
@@ -461,7 +480,17 @@ final class AppState: ObservableObject {
         typer.setEnabled(active && remoteTyping)
         typer.setPasswordEnabled(masterEnabled && remoteTyping)
         capture.setEnabled(active && captureWindow && screenConnectOpen)
+        var keys: [SystemShortcut] = []
+        if active && sessionShortcuts {
+            if sessionSpotlight { keys.append(.spotlight) }
+            if sessionAppSwitcher { keys.append(.appSwitcher) }
+        }
+        sessionKeys.setShortcuts(keys)
     }
+
+    /// The 1Password search opened or closed. While it is up it has the keyboard, so ⌘Space and ⌘Tab are not handed
+    /// to the session behind it.
+    func passwordSearchChanged(open: Bool) { sessionKeys.setPaused(open) }
 
     /// The capture shortcut was used: the screenshot that follows was taken from the session.
     func noteSessionCapture() { screenshot.noteSessionCapture() }
@@ -681,6 +710,8 @@ final class AppState: ObservableObject {
             accessibilityGranted = now
             SpeedyShared.log.notice("accessibility permission is now \(now ? "granted" : "missing", privacy: .public)")
         }
+        // The key tap for ⌘Space and ⌘Tab follows the permission, and a missed app switch is caught up with here.
+        sessionKeys.sync()
     }
 
     func requestAccessibility() {

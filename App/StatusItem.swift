@@ -51,6 +51,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             toggle("Paste screenshots into \(state.pasteTargetNames)", symbol: "photo.on.rectangle.angled", on: state.screenshotPaste, #selector(toggleScreenshot)),
             toggle("\(state.typingShortcutLabel) types into ScreenConnect", symbol: "keyboard", on: state.remoteTyping, #selector(toggleTyping)),
             toggle("\(state.captureShortcutLabel) captures the ScreenConnect window", symbol: "macwindow.badge.plus", on: state.captureWindow, #selector(toggleCapture)),
+            toggle("Send \(state.sessionShortcutsLabel) to the ScreenConnect session", symbol: "command", on: state.sessionShortcuts, #selector(toggleSessionShortcuts)),
             toggle("Save screenshots for documentation", symbol: "folder.badge.plus", on: state.saveScreenshots, #selector(toggleSave)),
         ]
         for f in features {
@@ -138,6 +139,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func toggleScreenshot() { state.screenshotPaste.toggle() }
     @objc private func toggleTyping() { state.remoteTyping.toggle() }
     @objc private func toggleCapture() { state.captureWindow.toggle() }
+    @objc private func toggleSessionShortcuts() { state.sessionShortcuts.toggle() }
     @objc private func toggleSave() { state.saveScreenshots.toggle() }
     @objc private func incident() { state.askForIncident() }
     @objc private func password() { state.keyAction(.password) }

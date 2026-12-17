@@ -88,6 +88,12 @@ struct MainView: View {
                 }
 
                 Divider().padding(.leading, inset)
+                FeatureRow(symbol: "command", title: "Send \(state.sessionShortcutsLabel) to the ScreenConnect session",
+                           detail: "With the pointer over a remote session, Spotlight and the app switcher open on the remote machine, not on this Mac. With the pointer anywhere else they work on this Mac as always.",
+                           isOn: $state.sessionShortcuts)
+                if state.sessionShortcuts { sessionShortcutOptions }
+
+                Divider().padding(.leading, inset)
                 FeatureRow(symbol: "folder.badge.plus", title: "Save screenshots for documentation",
                            detail: "Every screenshot is also filed under SpeedyBot Documentation, in a folder named for the incident, as evidence or for internal and external write-ups.",
                            isOn: $state.saveScreenshots)
@@ -283,6 +289,24 @@ struct MainView: View {
             if let note = state.screenshotNote {
                 Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
+    }
+
+    private var sessionShortcutOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "⌘Space: Spotlight", isOn: $state.sessionSpotlight, size: 22, emptyWhenOff: true)
+                Text("⌘Space: Spotlight").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "⌘Tab: the app switcher", isOn: $state.sessionAppSwitcher, size: 22, emptyWhenOff: true)
+                Text("⌘Tab: the app switcher (⇧⌘Tab goes back)").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            Text("Where the pointer is when you press the shortcut decides, until you let go of ⌘. On a Windows remote, ⌘ is the Windows key: ⌘Tab opens Task View and ⌘Space changes the keyboard language. Alt+Tab there is ⌥Tab, with or without this.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
     }

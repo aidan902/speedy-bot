@@ -274,6 +274,73 @@ if CommandLine.arguments.contains("--selftest") {
     expect("probe script short enough for a prompt, no quotes/percent", SessionProbe.script.contains("\"") || SessionProbe.script.contains("%") ? "bad" : "ok", "ok")
     let split = SessionProbe.parse("SPEEDYBOT\n10.1.37.46/23 gw=10.1.36.1\nhost=LAB-ROOM12 pub=")
     expect("probe split lines", "\(split?.ip.description ?? "nil")/\(split?.prefix ?? -1) \(split?.gateway ?? "nogw") \(split?.host ?? "nohost") \(split?.publicIP ?? "nopub")", "10.1.37.46/23 10.1.36.1 LAB-ROOM12 nopub")
+    // ⌘Space and ⌘Tab for the session: which key events are taken out of this Mac's stream.
+    do {
+        let cmd = SessionKeyRouter.command, shift = SessionKeyRouter.shift, opt = SessionKeyRouter.option, ctrl = SessionKeyRouter.control
+        let tab = UInt16(kVK_Tab), space = UInt16(kVK_Space), q = UInt16(kVK_ANSI_Q)
+        expect("modifier bits", [cmd, shift, ctrl, opt].map { String($0) }.joined(separator: " "),
+               [CGEventFlags.maskCommand, .maskShift, .maskControl, .maskAlternate].map { String($0.rawValue) }.joined(separator: " "))
+        expect("shortcut keys", "\(SystemShortcut.spotlight.keyCode) \(SystemShortcut.appSwitcher.keyCode)", "\(space) \(tab)")
+        typealias Step = (SessionKeyRouter.Kind, UInt16, UInt64)
+        /// One letter per event: R = sent to the session, - = left to this Mac. `over`: is the pointer over the
+        /// session at each event (the last answer repeats). Then how often that was asked, and the keys still down.
+        func route(_ steps: [Step], over: [Bool], shortcuts: [SystemShortcut] = [.spotlight, .appSwitcher]) -> String {
+            var router = SessionKeyRouter(shortcuts: shortcuts)
+            var asked = 0
+            let out = steps.enumerated().map { i, s in
+                router.handle(s.0, keyCode: s.1, flags: s.2) { asked += 1; return over[min(i, over.count - 1)] } == .redirect ? "R" : "-"
+            }.joined()
+            return out + " asked=\(asked) down=\(router.reset())"
+        }
+        let cmdDown: Step = (.flagsChanged, 55, cmd), cmdUp: Step = (.flagsChanged, 55, 0)
+        // Over the session the Tab goes there; Command itself is never taken.
+        expect("cmd-tab remote", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true]), "-RR- asked=1 down=[]")
+        expect("cmd-tab local", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [false]), "---- asked=1 down=[]")
+        expect("cmd-space remote", route([cmdDown, (.keyDown, space, cmd), (.keyUp, space, cmd), cmdUp], over: [true]), "-RR- asked=1 down=[]")
+        // One hold of Command is one decision, wherever the pointer goes meanwhile; a new hold decides again.
+        expect("latched remote", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true, true, true, false]), "-RRRR- asked=1 down=[]")
+        expect("latched local", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [false, false, false, true]), "------ asked=1 down=[]")
+        expect("new hold", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp, cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true, true, true, true, false]), "-RR----- asked=2 down=[]")
+        expect("tab then space", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, space, cmd), (.keyUp, space, cmd), cmdUp], over: [false, false, false, true]), "------ asked=1 down=[]")
+        // Shift joins mid-hold (backwards through the switcher); a held key repeats.
+        expect("shift-cmd-tab", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.flagsChanged, 56, cmd | shift), (.keyDown, tab, cmd | shift), (.keyUp, tab, cmd | shift), (.flagsChanged, 56, cmd), cmdUp], over: [true]), "-RR-RR-- asked=1 down=[]")
+        expect("repeat", route([cmdDown, (.keyDown, tab, cmd), (.keyDown, tab, cmd), (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true]), "-RRRR- asked=1 down=[]")
+        // A release follows its press: to the session when Command came up first, to this Mac when the press stayed here.
+        expect("command up first", route([cmdDown, (.keyDown, tab, cmd), cmdUp, (.keyUp, tab, 0)], over: [true]), "-R-R asked=1 down=[]")
+        expect("local press, local release", route([cmdDown, (.keyDown, tab, cmd), cmdUp, cmdDown, (.keyUp, tab, cmd), cmdUp], over: [false]), "------ asked=1 down=[]")
+        // Nothing else is touched: other keys, plain Tab and Space, the same keys with other modifiers (⌃Space is the
+        // Password key), and only the shortcuts that are switched on.
+        expect("other keys", route([cmdDown, (.keyDown, q, cmd), (.keyUp, q, cmd), (.keyDown, tab, cmd), (.keyDown, q, cmd), (.keyUp, q, cmd), (.keyUp, tab, cmd), cmdUp], over: [true]), "---R--R- asked=1 down=[]")
+        expect("plain keys", route([(.keyDown, tab, 0), (.keyUp, tab, 0), (.keyDown, space, 0), (.keyUp, space, 0)], over: [true]), "---- asked=0 down=[]")
+        expect("other modifiers", route([(.keyDown, space, ctrl), (.keyDown, space, cmd | opt), (.keyDown, tab, cmd | ctrl), (.keyDown, space, cmd | shift), (.keyDown, tab, cmd | opt)], over: [true]), "----- asked=0 down=[]")
+        expect("caps lock, fn, number pad", route([(.keyDown, space, cmd | 0x10000 | 0x800000 | 0x200000 | 0x100), (.keyUp, space, cmd | 0x10000)], over: [true]), "RR asked=1 down=[]")
+        expect("spotlight only", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, space, cmd), (.keyUp, space, cmd), cmdUp], over: [true], shortcuts: [.spotlight]), "---RR- asked=1 down=[]")
+        expect("none switched on", route([cmdDown, (.keyDown, tab, cmd), (.keyDown, space, cmd)], over: [true], shortcuts: []), "--- asked=0 down=[]")
+        // A key still down when the tap goes away is reported, so it can be let go on the remote.
+        expect("still down", route([cmdDown, (.keyDown, tab, cmd), (.keyDown, space, cmd)], over: [true]), "-RR asked=1 down=[48, 49]")
+        // A key without Command ends the hold even when Command's own release was never seen.
+        expect("missed command up", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, q, 0), (.keyDown, tab, cmd), (.keyUp, tab, cmd)], over: [true, true, true, false]), "-RR--- asked=2 down=[]")
+
+        // Where the pointer is. The session app is process 7; windows are listed front to back.
+        func spot(_ x: Double, _ y: Double, _ list: [SessionPointer.Window]) -> String {
+            SessionPointer.place(of: CGPoint(x: x, y: y), client: 7, in: list).rawValue
+        }
+        let session = SessionPointer.Window(pid: 7, bounds: CGRect(x: 100, y: 100, width: 1200, height: 800), title: "ScreenConnect - LAB-ROOM12 - Connected")
+        let chat = SessionPointer.Window(pid: 7, bounds: CGRect(x: 900, y: 300, width: 500, height: 400), title: "Chat - LAB-ROOM12")
+        let helper = SessionPointer.Window(pid: 7, bounds: CGRect(x: 0, y: 0, width: 60, height: 20))
+        let other = SessionPointer.Window(pid: 9, bounds: CGRect(x: 1000, y: 50, width: 600, height: 600))
+        let overlay = SessionPointer.Window(pid: 11, layer: 25, bounds: CGRect(x: 0, y: 0, width: 3000, height: 2000))
+        let unseen = SessionPointer.Window(pid: 9, alpha: 0, bounds: CGRect(x: 0, y: 0, width: 3000, height: 2000))
+        expect("over the session", spot(500, 500, [overlay, unseen, helper, session, other]), "session")
+        expect("beside the session", spot(50, 500, [helper, session, other]), "elsewhere")
+        expect("over another app behind it", spot(1500, 200, [session, other]), "elsewhere")
+        expect("another app's window in front", spot(1100, 200, [other, session]), "otherApp")
+        expect("session beside that window", spot(500, 500, [other, session]), "session")
+        expect("chat in front", spot(500, 500, [chat, session]), "chatWindow")
+        expect("chat behind", spot(1000, 400, [session, chat]), "session")
+        expect("small window in front, names unreadable", spot(500, 500, [SessionPointer.Window(pid: 7, bounds: CGRect(x: 400, y: 400, width: 380, height: 260)), session]), "chatWindow")
+        expect("no session window", spot(500, 500, [other, helper]), "noWindow")
+    }
     for f in failures { print("FAIL \(f)") }
     // Shortcuts pressed in a session must not leave a bare Windows-key or Alt tap on the remote.
     expect("⌃Space safe on Windows", String(HotKeySpec.defaultPassword.leavesBareModifierTapOnRemote), "false")
