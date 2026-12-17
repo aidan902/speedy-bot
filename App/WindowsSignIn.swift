@@ -172,6 +172,17 @@ enum PickMemory {
 
     static func recall(machine: String) -> (id: String, note: String)? { choose(from: load(), machine: machine) }
 
+    private static let recentKey = "passwordPicksRecent"
+
+    /// The logins picked lately, anywhere, newest first (item ids only, never a password). They fill the search's
+    /// five rows when the page and the machine say nothing.
+    static func recent() -> [String] { SpeedyShared.defaults.stringArray(forKey: recentKey) ?? [] }
+
+    static func rememberUse(itemID: String) {
+        let list = [itemID] + recent().filter { $0 != itemID }
+        SpeedyShared.defaults.set(Array(list.prefix(20)), forKey: recentKey)
+    }
+
     static func remember(itemID: String, machine: String) {
         var picks = load()
         picks[machine] = Pick(id: itemID, at: Date().timeIntervalSince1970)

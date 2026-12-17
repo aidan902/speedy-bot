@@ -216,7 +216,8 @@ enum OnePassword {
     /// `savedFor`: the chosen login's own saved address when that is not exactly the one read.
     /// `preferred`: the login the tech picked last time on this machine (or one named alike); with no web address
     /// read, it comes first and is chosen (`usedPreferred`).
-    static func ranked(_ items: [Item], session: String, hosts: [String] = [], preferred: String? = nil)
+    /// `recent`: logins picked lately (newest first); among logins the rest says nothing about, they come first.
+    static func ranked(_ items: [Item], session: String, hosts: [String] = [], preferred: String? = nil, recent: [String] = [])
         -> (items: [Item], matched: Bool, host: String?, read: String?, savedFor: String?, usedPreferred: Bool) {
         let words = Set(session.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
             .filter { $0.count >= 3 && !titleNoise.contains($0) })
@@ -227,8 +228,12 @@ enum OnePassword {
         let read = hosts.first
         func score(_ item: Item) -> (Int, Int) { (read.map { siteMatch(item, host: $0) } ?? 0, wordScore(item)) }
         let scored = items.map { ($0, score($0)) }
+        var lately: [String: Int] = [:]
+        for (i, id) in recent.enumerated() where lately[id] == nil { lately[id] = recent.count - i }
         let sorted = scored.sorted { a, b in
             if a.1 != b.1 { return a.1 > b.1 }
+            let ra = lately[a.0.id] ?? 0, rb = lately[b.0.id] ?? 0
+            if ra != rb { return ra > rb }
             return a.0.title.localizedCaseInsensitiveCompare(b.0.title) == .orderedAscending
         }
         if read == nil, let preferred, let at = sorted.firstIndex(where: { $0.0.id == preferred }) {
@@ -421,9 +426,15 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         /// The login chosen in advance (the card says "Suggested" while it is still the one shown).
         @Published var suggested: OnePassword.Item.ID?
 
-        /// The login Return and the card's buttons type: the selected one, else the first result of a search.
+        /// How many logins the panel shows.
+        static let rows = 5
+
+        /// The five the panel shows: the likeliest, or the first five a search finds.
+        var top: [OnePassword.Item] { Array(shown.prefix(Self.rows)) }
+
+        /// The login Return and the Password key type: the highlighted one, else the first result of a search.
         var chosen: OnePassword.Item? {
-            let list = shown
+            let list = top
             let searched = !query.trimmingCharacters(in: .whitespaces).isEmpty
             return list.first(where: { $0.id == selection }) ?? (searched ? list.first : nil)
         }
@@ -468,17 +479,29 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         close()
         self.target = target
         let model = Model(place: place)
-        self.model = model
         self.onPick = onPick
+        present(model, over: over)
+        // The site is read while 1Password answers (that takes longer), so it costs no waiting.
+        let readingTask = Task { await reading() }
+        load(model, session: session, preferred: preferred, reading: readingTask)
+    }
+
+    /// Shows the panel for `model` beside the window at `over`, with the keyboard handling.
+    func present(_ model: Model, over: NSRect?) {
+        self.model = model
         let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind) },
-                                      takeKeyboard: { [weak self] in self?.takeKeyboard() })
+                                      takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() })
         // A key press from the keypad is not a click in Speedy Bot, so macOS will not bring Speedy Bot to the front
         // for it. The search box is therefore a panel that takes the keyboard without Speedy Bot coming to the front,
         // and stays up while another app is in front (a plain panel hides itself then: the box opened unseen).
-        let panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+        let size = Self.panelSize
+        let panel = KeyPanel(contentRect: NSRect(origin: .zero, size: size),
                              styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Type a 1Password password"
+        panel.title = "1Password"
         panel.titlebarAppearsTransparent = true
+        panel.titleVisibility = .hidden
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { panel.standardWindowButton(button)?.isHidden = true }
+        panel.isMovableByWindowBackground = true
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
@@ -497,12 +520,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             }
         }
         if let frame = over, let screen {
-            // Centred on the session window (given in AppKit's bottom-left coordinates), kept on its screen.
-            let visible = screen.visibleFrame
-            var origin = NSPoint(x: frame.midX - 270, y: frame.midY - 250)
-            origin.x = min(max(origin.x, visible.minX), visible.maxX - 540)
-            origin.y = min(max(origin.y, visible.minY), visible.maxY - 500)
-            panel.setFrameOrigin(origin)
+            panel.setFrameOrigin(Self.origin(beside: frame, size: size, visible: screen.visibleFrame))
         } else {
             panel.center()
         }
@@ -521,8 +539,14 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             guard let self, event.window === self.panel, let model = self.model else { return event }
             switch Int(event.keyCode) {
             case 53: self.close(); return nil   // Esc
+            case 18, 19, 20, 21, 23 where model.query.isEmpty:   // 1-5 with no search typed: that row, the suggested way
+                let index = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4][Int(event.keyCode)]!
+                guard index < model.top.count, !event.isARepeat, !self.returnPending else { return nil }
+                let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { model.top.indices.contains(index) ? model.top[index] : nil }
+                return nil
             case 125, 126:                       // down, up
-                let list = model.shown
+                let list = model.top
                 guard !list.isEmpty else { return nil }
                 let i = list.firstIndex { $0.id == model.selection } ?? -1
                 let next = event.keyCode == 125 ? min(i + 1, list.count - 1) : max(i - 1, 0)
@@ -531,37 +555,22 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             case 36, 76:                         // Return, Enter
                 // Repeats of a held Return, and a second press while one is pending, are swallowed here.
                 if event.isARepeat || self.returnPending { return nil }
-                self.returnPending = true
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
-                let key = CGKeyCode(event.keyCode)
-                Task { @MainActor in
-                    // A click on a row selects it a moment later; and the search keeps the keyboard until Return is up,
-                    // since the session stays the app in front and would get a held Return's repeats once it closed.
-                    try? await Task.sleep(for: .milliseconds(150))
-                    let deadline = Date().addingTimeInterval(3)
-                    while Date() < deadline, CGEventSource.keyState(.hidSystemState, key: key) || CGEventSource.keyState(.combinedSessionState, key: key) {
-                        try? await Task.sleep(for: .milliseconds(20))
-                    }
-                    guard self.model === model else { return }
-                    self.returnPending = false
-                    if let item = Self.chosen(model) {
-                        self.pick(item, kind)
-                    } else {
-                        NSSound.beep()   // nothing chosen yet
-                    }
-                }
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { Self.chosen(model) }
                 return nil
             default: return event
             }
         }
-        // The site is read while 1Password answers (that takes longer), so it costs no waiting.
-        let readingTask = Task { await reading() }
+    }
+
+    /// Lists 1Password's logins into `model`, ranked for the page or machine.
+    private func load(_ model: Model, session: String, preferred: (id: String, note: String)?, reading readingTask: Task<PageReading, Never>) {
         Task { @MainActor in
             do {
                 let items = try await OnePassword.list()
                 // A site still being read gets a moment more; a slow one is not waited for.
                 let read = await Self.value(of: readingTask, within: 1.5) ?? PageReading(hosts: [], windowsNote: nil)
-                let ranked = OnePassword.ranked(items, session: session, hosts: read.hosts, preferred: preferred?.id)
+                let ranked = OnePassword.ranked(items, session: session, hosts: read.hosts, preferred: preferred?.id, recent: PickMemory.recent())
                 SpeedyShared.log.notice("1Password: \(ranked.items.count, privacy: .public) items listed\(ranked.host != nil ? ", matched to the page" : (ranked.matched ? ", one matches the session" : ""), privacy: .public)")
                 guard self.model === model else { return }
                 model.items = ranked.items
@@ -617,6 +626,59 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
 
     private static func chosen(_ model: Model) -> OnePassword.Item? { model.chosen }
 
+    /// For `--preview-password-panel`: the panel with made-up logins (never the vault), beside a stand-in window, and
+    /// its window number for a picture of it.
+    func previewForCheck(over: NSRect) -> Int {
+        let model = Model(place: "ScreenConnect - LAB-ROOM12 - Connected")
+        model.items = [OnePassword.Item(id: "a", title: "LAB-ROOM12 Local Admin", username: "LocalAdmin", vault: "Clients", urls: []),
+                       OnePassword.Item(id: "b", title: "Q-SYS Reflect", username: "tech@example.com", vault: "Clients", urls: ["https://qsys.com"]),
+                       OnePassword.Item(id: "c", title: "UniFi Controller", username: "admin", vault: "Network", urls: []),
+                       OnePassword.Item(id: "d", title: "Microsoft 365 Admin", username: "admin@example.com", vault: "Clients", urls: []),
+                       OnePassword.Item(id: "e", title: "Lobby Router", username: "admin", vault: "Network", urls: []),
+                       OnePassword.Item(id: "f", title: "Spare", username: "x", vault: "V", urls: [])]
+        model.selection = "a"
+        model.suggested = "a"
+        model.status = nil
+        model.note = "Used last time on LAB-ROOM12"
+        model.windowsNote = WindowsPrompt.signIn(userBox: true).note
+        present(model, over: over)
+        return panel?.windowNumber ?? 0
+    }
+
+    /// The panel's size: a search box, a line or two of notes and five rows.
+    static let panelSize = NSSize(width: 340, height: 440)
+
+    /// Where the panel goes: against the left side of the window it types into, its top level with the window's
+    /// content. With no room there (the window at the screen's left edge, or full screen), just inside it.
+    static func origin(beside frame: NSRect, size: NSSize, visible: NSRect) -> NSPoint {
+        var x = frame.minX - size.width - 6
+        if x < visible.minX { x = frame.minX + 8 }
+        var y = frame.maxY - size.height - 34   // below the window's own title bar
+        x = min(max(x, visible.minX), visible.maxX - size.width)
+        y = min(max(y, visible.minY), visible.maxY - size.height)
+        return NSPoint(x: x, y: y)
+    }
+
+    /// Picks once `key` is up: the panel keeps the keyboard until then, since the session stays the app in front and
+    /// would otherwise get the held key's repeats once the panel closed. A click on a row lands meanwhile.
+    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, choose: @escaping @MainActor () -> OnePassword.Item?) {
+        returnPending = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, CGEventSource.keyState(.hidSystemState, key: key) || CGEventSource.keyState(.combinedSessionState, key: key) {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard self.model === model else { return }
+            self.returnPending = false
+            if let item = choose() {
+                self.pick(item, kind)
+            } else {
+                NSSound.beep()   // nothing chosen yet
+            }
+        }
+    }
+
     /// The Password key pressed again while the box is up: type the chosen login's password, as Return does.
     /// False when nothing is chosen yet.
     func pickChosen() -> Bool {
@@ -665,71 +727,104 @@ private struct PasswordPickerView: View {
     @ObservedObject var model: PasswordPicker.Model
     let pick: (OnePassword.Item, PickKind) -> Void
     let takeKeyboard: () -> Void
+    var close: () -> Void = {}
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("Search 1Password", text: $model.query)
-                .textFieldStyle(.roundedBorder).font(.title3)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "key.fill").foregroundStyle(Color.accentColor)
+                Text("1Password").font(.headline)
+                // The machine's name ("LAB-ROOM12"), not the whole ScreenConnect title; a page's own place as it is.
+                Text(PickMemory.machine(fromTitle: model.place).map { $0 == model.place.uppercased() ? model.place : $0 } ?? model.place)
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Close (Esc)")
+            }
+            TextField("Search", text: $model.query)
+                .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
                 .onChange(of: model.query) { _ in
-                    // Typing a search chooses its first result; clearing it chooses nothing.
-                    model.selection = model.query.trimmingCharacters(in: .whitespaces).isEmpty ? nil : model.shown.first?.id
+                    // Typing a search highlights its first result; clearing it highlights nothing.
+                    model.selection = model.query.trimmingCharacters(in: .whitespaces).isEmpty ? nil : model.top.first?.id
                 }
             if !model.hasKeyboard {
                 Button(action: takeKeyboard) {
-                    Label("Typing is going to \(model.place), not this search. Click here to search", systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout.weight(.semibold)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                    Label("Keys are going to the session. Click here to search", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
             }
-            if let windows = model.windowsNote, model.status == nil {
-                Label(windows, systemImage: "lock.desktopcomputer").font(.caption).foregroundStyle(Color.accentColor)
-            }
-            if let note = model.note, model.status == nil {
-                Label(note, systemImage: note.hasPrefix("Matched") ? "checkmark.circle.fill" : "questionmark.circle")
-                    .font(.caption).foregroundStyle(note.hasPrefix("Matched") ? Color.green : Color.secondary)
-            }
-            if model.status == nil, let item = model.chosen {
-                // One click types: no double-clicking.
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.id == model.suggested && model.query.isEmpty ? "SUGGESTED" : "SELECTED")
-                        .font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                    Text(item.title).font(.headline).lineLimit(1)
-                    Text([item.username, item.vault].filter { !$0.isEmpty }.joined(separator: "  ·  "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    HStack(spacing: 8) {
-                        Button("User + Password") { pick(item, .userAndPassword) }.buttonStyle(.borderedProminent)
-                        Button("Password") { pick(item, .passwordOnly) }.buttonStyle(.bordered)
-                        Button("User") { pick(item, .userOnly) }.buttonStyle(.bordered)
-                    }
-                    .controlSize(.large)
+            if model.status == nil {
+                if let windows = model.windowsNote {
+                    Label(windows, systemImage: "lock.desktopcomputer").font(.caption2).foregroundStyle(Color.accentColor)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.10)))
+                if let note = model.note {
+                    Label(note, systemImage: note.hasPrefix("Matched") || note.hasPrefix("Used") ? "checkmark.circle.fill" : "questionmark.circle")
+                        .font(.caption2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(note.hasPrefix("Matched") || note.hasPrefix("Used") ? Color.green : Color.secondary)
+                }
             }
             if let status = model.status {
-                Text(status).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(status).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.top.isEmpty {
+                Text("Nothing in 1Password matches").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    List(model.shown, selection: $model.selection) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.body.weight(.medium))
-                            Text([item.username, item.vault].filter { !$0.isEmpty }.joined(separator: "  ·  "))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .tag(item.id)
-                        .id(item.id)
+                VStack(spacing: 4) {
+                    ForEach(Array(model.top.enumerated()), id: \.element.id) { index, item in
+                        row(item, number: index + 1)
                     }
-                    .onChange(of: model.selection) { id in if let id { proxy.scrollTo(id) } }
                 }
+                Spacer(minLength: 0)
             }
-            Text("Click a login to show it above, then one click types it into \(model.place). Return, or the Password key again, types it the suggested way; ⌥Return types the username, Tab, then the password. Esc closes.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("Click a login (or press 1–5) to type it. ⌥ adds the username first. Esc closes.")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .padding(.top, 14)
+        .padding(12)
+        .padding(.top, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.regularMaterial)
         .onAppear { searchFocused = true }
+    }
+
+    private func row(_ item: OnePassword.Item, number: Int) -> some View {
+        let highlighted = item.id == model.selection
+        return HStack(spacing: 8) {
+            Text("\(number)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(.secondary).frame(width: 12)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(item.title).font(.callout.weight(.medium)).lineLimit(1)
+                    if item.id == model.suggested, model.query.isEmpty {
+                        Text("SUGGESTED").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.accentColor)
+                    }
+                }
+                Text([item.username, item.vault].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                iconButton("person.badge.key.fill", "Type the username, Tab, then the password") { pick(item, .userAndPassword) }
+                iconButton("key.fill", "Type the password") { pick(item, .passwordOnly) }
+                iconButton("person.fill", "Type the username") { pick(item, .userOnly) }
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(highlighted ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05)))
+        .contentShape(Rectangle())
+        // The row itself types it the suggested way (on a Windows sign-in: user, Tab, password, Enter).
+        .onTapGesture { pick(item, NSEvent.modifierFlags.contains(.option) ? .userAndPassword : .auto) }
+        .help("Click to type it" + (model.windowsNote == nil ? " (the password)" : " the way the Windows screen asks"))
+    }
+
+    private func iconButton(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12)).frame(width: 24, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }

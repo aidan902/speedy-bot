@@ -675,6 +675,14 @@ if CommandLine.arguments.contains("--selftest") {
     expect("same machine", PickMemory.choose(from: picks, machine: "LAB-LOBBY")?.id ?? "nil", "lobby")
     expect("same name start, newest", PickMemory.choose(from: picks, machine: "LAB-ROOM12")?.id ?? "nil", "gym")
     expect("unrelated machine", PickMemory.choose(from: picks, machine: "XYZ-1")?.id ?? "nil", "nil")
+    let lately = OnePassword.ranked(logins, session: "", hosts: [], recent: ["3", "2"])
+    expect("recent picks first when nothing else says", lately.items.map(\.id).joined() + " \(lately.matched)", "321 false")
+    let shown = PasswordPicker.origin(beside: NSRect(x: 600, y: 100, width: 1200, height: 800), size: PasswordPicker.panelSize,
+                                      visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
+    expect("panel left of the session", "\(Int(shown.x)) \(Int(shown.y))", "\(600 - Int(PasswordPicker.panelSize.width) - 6) \(900 - Int(PasswordPicker.panelSize.height) - 34)")
+    let noRoom = PasswordPicker.origin(beside: NSRect(x: 0, y: 0, width: 2560, height: 1400), size: PasswordPicker.panelSize,
+                                       visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
+    expect("no room on the left: just inside", "\(Int(noRoom.x))", "8")
     let remembered = OnePassword.ranked(logins, session: "", hosts: [], preferred: "2")
     expect("remembered first", "\(remembered.items.first?.id ?? "-") \(remembered.matched) \(remembered.usedPreferred)", "2 true true")
     let rememberedButPage = OnePassword.ranked(logins, session: "", hosts: ["qsys.com"], preferred: "2")
@@ -952,6 +960,27 @@ if CommandLine.arguments.contains("--check-1password") {
         SpeedyShared.log.notice("check-1password: \(line, privacy: .public)")
     }
     exit(0)
+}
+
+// `--preview-password-panel PATH`: shows the 1Password panel with made-up logins beside a stand-in window for a
+// moment and saves a picture of it to PATH (checking its look without a session or the vault).
+if let i = CommandLine.arguments.firstIndex(of: "--preview-password-panel"), CommandLine.arguments.count > i + 1 {
+    let path = CommandLine.arguments[i + 1]
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let picker = PasswordPicker()
+    let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1600, height: 1000)
+    let stand = NSRect(x: screen.minX + 420, y: screen.minY + 80, width: 900, height: 600)
+    let number = picker.previewForCheck(over: stand)
+    RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+    let shot = Process()
+    shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    shot.arguments = ["-x", "-o", "-l", String(number), path]
+    try? shot.run()
+    shot.waitUntilExit()
+    picker.close()
+    print("preview: window \(number) -> \(path) (\(shot.terminationStatus == 0 ? "saved" : "failed"))")
+    exit(shot.terminationStatus == 0 ? 0 : 1)
 }
 
 // `--check-chat`: would auto-send send into ChatGPT's message box as it is right now? The same rule auto-send uses

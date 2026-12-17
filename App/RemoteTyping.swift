@@ -428,6 +428,7 @@ final class RemoteTypingController {
         pickInFlight = true
         localRun = target.pageHost != nil
         if let machine = target.machine { PickMemory.remember(itemID: item.id, machine: machine) }
+        PickMemory.rememberUse(itemID: item.id)
         cancelled.set(false)
         escKey?.register()
         let me = ProcessInfo.processInfo.processIdentifier
