@@ -61,6 +61,22 @@ enum SessionPointer {
         "\(w.owner.isEmpty ? "process \(w.pid)" : w.owner), level \(w.layer), \(Int(w.bounds.width)) × \(Int(w.bounds.height))"
     }
 
+    /// A web page kept as an app of its own (Safari's Add to Dock, an app installed from Chrome, Edge or Brave).
+    /// Its name follows the page's title, so the ScreenConnect web page kept that way can pass for the session app
+    /// by its name; a shortcut handed to it would do nothing anywhere.
+    static let webAppPrefixes = ["com.apple.safari.webapp.", "com.google.chrome.app.", "com.google.chrome.canary.app.",
+                                 "com.microsoft.edgemac.app.", "com.brave.browser.app.", "org.chromium.chromium.app.",
+                                 "com.vivaldi.vivaldi.app."]
+    static func isWebApp(bundleID: String?) -> Bool {
+        let id = (bundleID ?? "").lowercased()
+        return webAppPrefixes.contains { id.hasPrefix($0) }
+    }
+
+    /// The app in front is a session app whose session windows the shortcuts can go to.
+    @MainActor static func isSessionApp(_ app: NSRunningApplication) -> Bool {
+        FrontmostAppGate.isScreenConnect(app) && !isWebApp(bundleID: app.bundleIdentifier)
+    }
+
     static func hasEnded(_ sessionWindowTitle: String) -> Bool {
         let parts = sessionWindowTitle.components(separatedBy: " - ")
         return parts.count >= 3 && endedStates.contains(parts[parts.count - 1].lowercased())
@@ -77,9 +93,10 @@ enum SessionPointer {
         let visible = windows.filter { $0.alpha > 0.01 && $0.bounds.width > 1 && $0.bounds.height > 1 }
         func fillsADisplay(_ w: Window) -> Bool { displays.contains { w.bounds.insetBy(dx: -1, dy: -1).contains($0) } }
 
-        // This Mac's search panel takes the keyboard without becoming the app in front. (Its menu-bar icon is a
-        // window of the same app; the height tells the two apart.)
-        if let panel = visible.first(where: { searchOwners.contains($0.owner) && $0.pid != client && $0.layer > 0 && $0.bounds.height > 40 }) {
+        // This Mac's search panel takes the keyboard without becoming the app in front. Its menu-bar icon is a
+        // window of the same app, as tall as the menu bar: up to about 44 points on a MacBook with a notch at its
+        // densest display setting. The panel is 600 points wide and more, the icon about 30.
+        if let panel = visible.first(where: { searchOwners.contains($0.owner) && $0.pid != client && $0.layer > 0 && $0.bounds.height > 40 && $0.bounds.width > 200 }) {
             return Located(place: .searchOpen, cause: panel)
         }
         // The session app's frontmost real window is the one with the keyboard. Like SessionWindows: when the
@@ -129,17 +146,39 @@ enum SessionPointer {
         return Located(place: .session, session: session)
     }
 
-    /// The list's answer, corrected by two things the list cannot know (nil: not known in time).
+    /// The list's answer, corrected by what the list cannot know (nil: not known in time).
     /// `keyboard`: the app that has the keyboard, by Accessibility. A launcher's panel takes it without becoming
     /// the app in front, like Spotlight. `under`: the number of the window a click at the pointer would go to.
-    static func settle(_ located: Located, client: pid_t, keyboard: pid_t?, under: Int?, in windows: [Window], me: pid_t = 0) -> Place {
-        guard located.place == .session, let session = located.session else { return located.place }
+    /// `focusedTitle`: the title of the session app's window with the keyboard, by Accessibility.
+    static func settle(_ located: Located, client: pid_t, keyboard: pid_t?, under: Int?, focusedTitle: String? = nil,
+                       in windows: [Window], me: pid_t = 0) -> Place {
+        guard let session = located.session else { return located.place }
+        switch located.place {
+        case .session:
+            break
+        case .covered, .otherApp:
+            // A window in front of the session under the pointer can be see-through there: a meeting app's frame
+            // round a shared window, an overlay that lets clicks through, a ring round the pointer. The list cannot
+            // tell; what a click at the pointer would reach can. Only that answer makes such a place the session's.
+            guard located.cause != nil, let under, under != 0,
+                  under == Int(session.id) || windows.contains(where: { Int($0.id) == under && $0.pid == client && $0.layer < cursorLevel })
+            else { return located.place }
+        default:
+            return located.place
+        }
         if let keyboard, keyboard > 0 {
             if keyboard != client { return .keyboardElsewhere }
-        } else if let front = windows.first(where: { isOrdinary($0) && $0.pid != me }), front.pid != client {
+        } else if let front = windows.first(where: { (isOrdinary($0) || $0.id == session.id) && $0.pid != me }), front.pid != client {
             // Accessibility did not say in time. Then the window in front of all the others has to be the session
             // app's: the taps are removed when another app comes forward, but only once the main thread hears of it.
+            // (The session window itself counts, also one in full screen above the ordinary windows.)
             return .keyboardElsewhere
+        }
+        // The window list gives titles only with the Screen Recording permission; Accessibility gives the title of
+        // the window with the keyboard without it. A Chat window there, or a session that has ended, is this Mac's.
+        if let focusedTitle {
+            if FocusProbe.isChatOrStatus(focusedTitle) { return .chatWindow }
+            if hasEnded(focusedTitle) { return .ended }
         }
         if let under, under != 0, under != Int(session.id) {
             let hit = windows.first { Int($0.id) == under }
@@ -209,6 +248,20 @@ enum SessionPointer {
         func done() { lock.lock(); busy = false; lock.unlock() }
     }
 
+    /// The title of the app's window that has the keyboard, by Accessibility. nil when it does not say in time.
+    static func focusedWindowTitle(of pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var window: AnyObject?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        let element = window as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.1)
+        var title: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &title) == .success else { return nil }
+        return title as? String
+    }
+
     /// The app that has the keyboard, by Accessibility. nil when Accessibility does not say.
     static func keyboardOwner() -> pid_t? {
         var value: AnyObject?
@@ -243,20 +296,26 @@ enum SessionPointer {
         guard let pointer = CGEvent(source: nil)?.location else { return (.elsewhere, "the pointer's place is not known") }
         let windows = windowsOnScreen()
         let located = locate(pointer, client: client, in: windows, displays: displays(), me: getpid())
-        guard located.place == .session else {
-            return (located.place, "window list" + (located.cause.map { ": " + describe($0) } ?? ""))
-        }
+        let listed = "window list" + (located.cause.map { ": " + describe($0) } ?? "")
+        // Second opinions are asked when the list says the session, or that a window in front of it is in the way
+        // (which may be see-through where the pointer is).
+        let mayBeSeeThrough = (located.place == .covered || located.place == .otherApp) && located.session != nil && located.cause != nil
+        guard located.place == .session || mayBeSeeThrough else { return (located.place, listed) }
 
-        // The window list says the session. Two second opinions, asked at the same time and not waited for long.
+        // Asked at the same time and not waited for long.
         let deadline = DispatchTime.now() + .milliseconds(secondOpinionWait)
         let keyboard = Asked<pid_t?>()
+        let focused = Asked<String?>()
         if focusPending.begin() {
             focusQueue.async {
-                keyboard.answer(keyboardOwner())
+                let owner = keyboardOwner()
+                keyboard.answer(owner)
+                focused.answer(owner == client ? focusedWindowTitle(of: client) : nil)
                 focusPending.done()
             }
         } else {
             keyboard.answer(nil)
+            focused.answer(nil)
         }
         let under = Asked<Int>()
         let cursors = Set(windows.filter { $0.layer >= cursorLevel }.map { Int($0.id) })
@@ -270,9 +329,14 @@ enum SessionPointer {
         }
         let owner = keyboard.wait(until: deadline) ?? nil
         let number = under.wait(until: deadline)
-        let place = settle(located, client: client, keyboard: owner, under: number, in: windows, me: getpid())
+        let title = owner == client ? (focused.wait(until: deadline) ?? nil) : nil
+        let place = settle(located, client: client, keyboard: owner, under: number, focusedTitle: title, in: windows, me: getpid())
         var keyboardText = "not known"
         if let owner { keyboardText = owner == client ? "the session app" : "pid \(owner)" }
+        // Never the title itself (it names the customer): only what it says.
+        if let title {
+            keyboardText += FocusProbe.isChatOrStatus(title) ? ", its Chat or Status window" : hasEnded(title) ? ", a session that has ended" : title.hasPrefix(sessionTitle) ? ", a session window" : ", another window"
+        }
         var underText = "not known"
         if let number {
             if number == Int(located.session?.id ?? 0) {
@@ -283,7 +347,7 @@ enum SessionPointer {
                 underText = number == 0 ? "no window" : "window \(number), too new for the list"
             }
         }
-        return (place, "window list; keyboard: \(keyboardText); under the pointer: \(underText)")
+        return (place, "\(listed); keyboard: \(keyboardText); under the pointer: \(underText)")
     }
 
     /// What the key tap asks, on its own thread, once per hold of Command: does this shortcut belong to the session?
@@ -332,6 +396,15 @@ final class SessionShortcutsController {
     /// Counts the taps made, so a late word from old ones is not taken for the current ones.
     private var made = 0
     private static let needsPermission = "Needs the Accessibility permission."
+    /// Posted by `--check-session-keys`: "running" every second while it runs, "done" when it ends. Speedy Bot leaves
+    /// the shortcuts to the check meanwhile: with both at it, whichever made its taps last would get the keys first.
+    nonisolated static let checkNotice = Notification.Name("net.fm.speedybot.session-keys-check")
+    /// When a running check was last heard from (seconds of uptime).
+    private var checkHeard: TimeInterval?
+    private var checkRunning: Bool {
+        guard let checkHeard else { return false }
+        return ProcessInfo.processInfo.systemUptime - checkHeard < 3
+    }
 
     /// How a shortcut gets to the session app (see KeyEventTap.Delivery). A setting without a control: the
     /// other way is there to be tried if the ScreenConnect client ever stops taking keys the first way.
@@ -371,6 +444,10 @@ final class SessionShortcutsController {
             observers.append((system, system.addObserver(forName: Notification.Name("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.layoutMayHaveChanged() }
             }))
+            observers.append((system, system.addObserver(forName: Self.checkNotice, object: nil, queue: .main) { [weak self] note in
+                let running = note.object as? String == "running"
+                MainActor.assumeIsolated { self?.checkSaid(running: running) }
+            }))
         }
         sync()
     }
@@ -398,6 +475,12 @@ final class SessionShortcutsController {
         guard tap != nil, Self.guardedKeys() != guarded else { return }
         remove()
         sync()
+    }
+
+    private func checkSaid(running: Bool) {
+        let was = checkRunning
+        checkHeard = running ? ProcessInfo.processInfo.systemUptime : nil
+        if checkRunning != was { sync() }
     }
 
     private func permissionMayHaveChanged() {
@@ -428,7 +511,13 @@ final class SessionShortcutsController {
             return
         }
         if problem == Self.needsPermission { problem = nil }
-        guard !paused, let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) else {
+        guard !checkRunning else {
+            remove()
+            passing = "A check run from Terminal has these shortcuts until it ends."
+            show("left to a check run from Terminal")
+            return
+        }
+        guard !paused, let front = NSWorkspace.shared.frontmostApplication, SessionPointer.isSessionApp(front) else {
             remove()
             passing = nil
             show(nil)

@@ -100,6 +100,8 @@ public final class KeyEventTap: @unchecked Sendable {
     private var countedThen: UInt32 = 0
     /// Taken keys that the system's list of held keys has shown as down since they were taken (see `tidy`).
     private var listed: Set<UInt16> = []
+    /// The unit the last key event's stamp was read in (see EventAge).
+    private var stampUnit: EventAge.Unit?
 
     /// `client`: the session app the shortcuts go to. `guarded`: see SessionKeyRouter.guarded.
     public init(client: pid_t, shortcuts: [SystemShortcut], guarded: Set<UInt16> = [], delivery: Delivery = .process,
@@ -117,6 +119,17 @@ public final class KeyEventTap: @unchecked Sendable {
     }
 
     private static var now: UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+    /// How many nanoseconds a tick of the system's clock lasts: numer / denom.
+    private static let ticks: (numer: UInt32, denom: UInt32) = {
+        var info = mach_timebase_info_data_t()
+        guard mach_timebase_info(&info) == KERN_SUCCESS, info.numer > 0, info.denom > 0 else { return (1, 1) }
+        return (info.numer, info.denom)
+    }()
+
+    /// How long ago a key event happened (see EventAge), in nanoseconds. nil: its stamp does not say.
+    private static func age(of event: CGEvent, now: UInt64) -> (nanoseconds: UInt64, unit: EventAge.Unit)? {
+        EventAge.of(stamp: event.timestamp, nowNanos: now, nowTicks: mach_absolute_time(), tickNumer: ticks.numer, tickDenom: ticks.denom)
+    }
 
     /// Modifier-key presses and releases on the keyboard itself, as the system counts them.
     private static var modifierEvents: UInt32 { CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged) }
@@ -179,6 +192,12 @@ public final class KeyEventTap: @unchecked Sendable {
         return listening
     }
 
+    /// The unit the stamp of the last key event seen was read in. nil: none seen yet, or its stamp said nothing.
+    public var lastStampUnit: EventAge.Unit? {
+        lock.lock(); defer { lock.unlock() }
+        return stampUnit
+    }
+
     /// The taps' thread: serves them until stop(), or until macOS switches one off.
     private func serve() {
         lock.lock()
@@ -236,7 +255,9 @@ public final class KeyEventTap: @unchecked Sendable {
         guard !stopped, loop != nil else { return true }
         let held = CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
         if held, !router.commandIsDown { return false }
-        if !held {
+        // Command can be held by a program instead of on the keyboard (a macro tool, a mouse button made into ⌘).
+        // The keyboard's own list does not show that; the login session's does, and Tab is still ⌘Tab meanwhile.
+        if !held, !CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) {
             // Command is up. If its release was missed, the hold ends here; keys still held for the session are
             // let go if they are up as well.
             if router.commandIsDown { _ = router.handle(.flagsChanged, keyCode: 0, flags: 0, decide: { false }) }
@@ -354,10 +375,12 @@ public final class KeyEventTap: @unchecked Sendable {
         let flags = event.flags.rawValue
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         let arrived = Self.now
-        var late = arrived > event.timestamp && arrived - event.timestamp > Self.patience
+        let age = Self.age(of: event, now: arrived)
+        var late = (age?.nanoseconds ?? 0) > Self.patience
 
         lock.lock()
         guard !stopped else { lock.unlock(); return false }
+        if let age { stampUnit = age.unit }
         var answer = false
         if !late, router.needsDecision(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat) {
             if shortcutKeyIsDownUnseen(except: keyCode) {

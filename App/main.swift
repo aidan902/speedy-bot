@@ -326,6 +326,18 @@ if CommandLine.arguments.contains("--selftest") {
         expect("late in the session's hold", route([cmdDown, down(tab, cmd), up(tab, cmd), down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-RRxxRR- asked=1 down=[]")
         expect("a late repeat of a key that was down before the session's hold", route([down(space, 0), cmdDown, down(tab, cmd), down(space, cmd, repeats: true, late: true), up(space, cmd), up(tab, cmd), cmdUp], over: [true]), "--Rx-R- asked=1 down=[]")
         expect("late, with the same key still held for the session", route([cmdDown, down(tab, cmd), down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-RxRRR- asked=1 down=[]")
+        // How long ago a key event happened, read off its stamp: in the clock's ticks (keys from the keyboard itself,
+        // as reported for Apple silicon, where a tick is 125/3 ns) or in nanoseconds (keys a program enters).
+        // An hour after startup, on Apple silicon unless said otherwise:
+        let hourNanos: UInt64 = 3_600_000_000_000, hourTicks: UInt64 = 86_400_000_000
+        func aged(_ stamp: UInt64, numer: UInt32 = 125, denom: UInt32 = 3, nowTicks: UInt64 = hourTicks) -> String {
+            guard let age = EventAge.of(stamp: stamp, nowNanos: hourNanos, nowTicks: nowTicks, tickNumer: numer, tickDenom: denom) else { return "nil" }
+            return "\(age.nanoseconds / 1_000_000)ms \(age.unit.rawValue)"
+        }
+        expect("how old a key event is, by its stamp in either unit",
+               [aged(hourNanos - 10_000_000), aged(hourTicks - 240_000), aged(hourTicks - 7_200_000), aged(hourNanos - 300_000_000),
+                aged(0), aged(hourNanos + 5_000), aged(hourNanos - 10_000_000, numer: 1, denom: 1, nowTicks: hourNanos)].joined(separator: " | "),
+               "10ms nanoseconds | 10ms ticks | 300ms ticks | 300ms nanoseconds | nil | 0ms nanoseconds | 10ms nanoseconds")
         // A shortcut key is let go and nobody saw it go down in this hold: its press came in the same instant as
         // Command, before the keys were being watched, and this Mac acted on it. The rest of that hold stays here
         // without asking; the next hold is asked about again.
@@ -473,6 +485,9 @@ if CommandLine.arguments.contains("--selftest") {
         expect("another program's window over the whole screen", spot(500, 500, [W(id: 30, pid: 11, owner: "Zoom", layer: 25, bounds: screen)] + desk + [session]), "session")
         // This Mac's search is open: Spotlight up to macOS 26, Siri on macOS 27. Its icon in the menu bar is not that.
         expect("Spotlight open", spot(500, 500, [W(id: 24, pid: 4, owner: "Spotlight", layer: 23, bounds: CGRect(x: 564, y: 220, width: 600, height: 365))] + desk + [session]), "searchOpen")
+        // On a MacBook with a notch at its densest display setting the menu bar, and the icon with it, is 44 points tall.
+        let tallBar = W(id: 31, pid: 3, owner: "Window Server", layer: 24, bounds: CGRect(x: 0, y: 0, width: 1728, height: 44), title: "Menubar")
+        expect("Spotlight's icon in a tall menu bar", spot(500, 500, [W(id: 32, pid: 4, owner: "Spotlight", layer: 25, bounds: CGRect(x: 1500, y: 0, width: 31, height: 44)), tallBar, dock, session]), "session")
         expect("Siri's search open", spot(500, 500, [W(id: 25, pid: 6, owner: "Siri", layer: 23, bounds: CGRect(x: 544, y: 220, width: 640, height: 57))] + desk + [session]), "searchOpen")
         // A session in full screen: nothing else is on screen until the pointer reaches the top edge, where the menu
         // bar comes down over it with a strip of the session app's own below (measured).
@@ -518,6 +533,37 @@ if CommandLine.arguments.contains("--selftest") {
         expect("another app in front, keyboard not known", "\(beside.place) \(settledBehind(keyboard: nil, in: behind)) \(settledBehind(keyboard: 0, in: behind))", "session keyboardElsewhere keyboardElsewhere")
         expect("another app's window in front, the session has the keyboard", settledBehind(keyboard: 7, in: behind), "session")
         expect("Speedy Bot's own window in front, keyboard not known", settledBehind(keyboard: nil, in: desk + [W(id: 98, pid: 99, bounds: other.bounds, title: "Speedy Bot"), session]), "session")
+        // A session in full screen above the ordinary windows is itself the window in front.
+        let above = desk + [W(id: 78, pid: 7, layer: 1000, bounds: screen), other]
+        expect("full screen above the windows, keyboard not known", "\(SessionPointer.settle(found(500, 500, above), client: 7, keyboard: nil, under: 78, in: above, me: 99))", "session")
+        // A window in front of the session under the pointer can be see-through there: a meeting app's frame round a
+        // shared window, an overlay that lets clicks through. When a click there would reach the session window (or
+        // another window of the session app), the session has the pointer; when it would reach that window, or nobody
+        // says in time, that window is in the way.
+        let frame = W(id: 33, pid: 12, owner: "zoom.us", layer: 3, bounds: CGRect(x: 96, y: 96, width: 1208, height: 808))
+        let overlayApp = W(id: 34, pid: 13, owner: "Overlay", bounds: CGRect(x: 400, y: 400, width: 300, height: 300))
+        let toolbar = W(id: 35, pid: 7, layer: 3, bounds: CGRect(x: 480, y: 480, width: 200, height: 30))
+        func through(_ front: W, under: Int?, keyboard: pid_t? = 7) -> String {
+            let windows = [front] + desk + [session]
+            return "\(found(500, 490, windows).place)>\(SessionPointer.settle(found(500, 490, windows), client: 7, keyboard: keyboard, under: under, in: windows))"
+        }
+        expect("a see-through window in front of the session",
+               [through(frame, under: 70), through(frame, under: 33), through(frame, under: nil), through(frame, under: 70, keyboard: 12),
+                through(overlayApp, under: 70), through(overlayApp, under: 34), through(toolbar, under: 35), through(menu, under: 23)].joined(separator: " "),
+               "covered>session covered>covered covered>covered covered>keyboardElsewhere otherApp>session otherApp>otherApp covered>session covered>covered")
+        expect("a place found by where the pointer is stays", "\(SessionPointer.settle(found(500, 0, [full]), client: 7, keyboard: 7, under: 76, in: [full]))", "topEdge")
+        // Without the Screen Recording permission the window list has no titles; Accessibility gives the title of the
+        // session app's window that has the keyboard. Only a Chat window or an ended session changes the answer.
+        let untitled = desk + [nameless, other]
+        func titled(_ title: String?) -> String {
+            "\(SessionPointer.settle(found(500, 500, untitled), client: 7, keyboard: 7, under: 70, focusedTitle: title, in: untitled))"
+        }
+        expect("the title of the window with the keyboard",
+               [titled("ScreenConnect - LAB-ROOM12 - Disconnected"), titled("Chat - LAB-ROOM12"), titled("ScreenConnect - LAB-ROOM12 - Connected"), titled(""), titled(nil)].joined(separator: " "),
+               "ended chatWindow session session session")
+        // The ScreenConnect web page kept as an app of its own can carry the name; it is not a session app.
+        expect("web pages kept as apps", ["com.apple.Safari.WebApp.5A1D0C2E-1F1B-4C0E-9C55-3E0D7A0B9A11", "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan",
+                                          "com.microsoft.edgemac.app.abc", "com.screenconnect.client.0f6b1c", ""].map { SessionPointer.isWebApp(bundleID: $0) ? "y" : "n" }.joined(), "yyynn")
     }
     for f in failures { print("FAIL \(f)") }
     // Shortcuts pressed in a session must not leave a bare Windows-key or Alt tap on the remote.
@@ -989,13 +1035,22 @@ if let at = CommandLine.arguments.firstIndex(of: "--check-session-keys") {
         print("session-keys: the app this is run from (Terminal, say) has to be allowed under System Settings > Privacy & Security > Accessibility")
         exit(2)
     }
+    // Speedy Bot itself leaves the shortcuts to this check until it ends (or, if it is stopped, a few seconds later).
+    DistributedNotificationCenter.default().postNotificationName(SessionShortcutsController.checkNotice, object: "running", userInfo: nil, deliverImmediately: true)
+    let beat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+        DistributedNotificationCenter.default().postNotificationName(SessionShortcutsController.checkNotice, object: "running", userInfo: nil, deliverImmediately: true)
+    }
+    atexit {
+        DistributedNotificationCenter.default().postNotificationName(SessionShortcutsController.checkNotice, object: "done", userInfo: nil, deliverImmediately: true)
+    }
     if SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false) {
-        print("session-keys: Speedy Bot's own switch for this is on; while this check runs, the check gets the keys first")
+        print("session-keys: Speedy Bot's own switch for this is on; Speedy Bot leaves these shortcuts to this check until it ends")
+        idle(0.5)
     }
     print("session-keys: bring a ScreenConnect session to the front (waiting up to a minute)")
     var inFront: NSRunningApplication?
     for _ in 0..<240 where inFront == nil {
-        if let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) { inFront = front } else { idle(0.25) }
+        if let front = NSWorkspace.shared.frontmostApplication, SessionPointer.isSessionApp(front) { inFront = front } else { idle(0.25) }
     }
     guard let session = inFront else {
         print("session-keys: no ScreenConnect session came to the front")
@@ -1032,6 +1087,10 @@ if let at = CommandLine.arguments.firstIndex(of: "--check-session-keys") {
         if !tap.check() { print("session-keys: macOS is not showing this check the ⌘ key (Secure Input, or the permission)") }
     }
     tap.stop()
+    beat.invalidate()
+    if let unit = tap.lastStampUnit {
+        print("session-keys: the key events here were stamped in \(unit == .ticks ? "the clock's ticks (the keyboard's own way)" : "nanoseconds")")
+    }
     if words.contains("keep") {
         SpeedyShared.defaults.set(delivery.rawValue, forKey: SpeedyShared.sessionKeyDeliveryKey)
         print("session-keys: Speedy Bot itself now hands these keys over this way (\(way)), from the next time a session comes to the front")

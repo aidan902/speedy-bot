@@ -191,3 +191,28 @@ public struct SessionKeyRouter: Sendable {
         return down
     }
 }
+
+/// How long ago a key event happened, read off its stamp.
+///
+/// The stamps do not all count in the same unit. A key from the keyboard itself is reported to reach the taps
+/// stamped in the system's clock ticks (on Apple silicon a tick is 41⅔ ns), while a key that a program enters
+/// is stamped in nanoseconds (measured on GitHub's Apple-silicon Macs). Read in the wrong unit, every key from
+/// the keyboard would look minutes or days old. Both units count from the same moment, so of the two readings
+/// the one nearer to now is the one meant. On Intel a tick is a nanosecond and the two readings agree.
+public enum EventAge {
+    public enum Unit: String, Sendable { case nanoseconds, ticks }
+
+    /// `nowNanos` and `nowTicks`: now, on the clock the stamps count on, in each unit. A tick is
+    /// `tickNumer / tickDenom` nanoseconds. nil: the stamp says nothing usable.
+    public static func of(stamp: UInt64, nowNanos: UInt64, nowTicks: UInt64, tickNumer: UInt32, tickDenom: UInt32) -> (nanoseconds: UInt64, unit: Unit)? {
+        guard stamp > 0, tickNumer > 0, tickDenom > 0 else { return nil }
+        // In floating point: the readings that are wrong can be far off, and only the size of the right one matters.
+        let asNanos = Double(nowNanos) - Double(stamp)
+        let asTicks = (Double(nowTicks) - Double(stamp)) * Double(tickNumer) / Double(tickDenom)
+        let ticksDiffer = tickNumer != tickDenom
+        let (age, unit) = ticksDiffer && abs(asTicks) < abs(asNanos) ? (asTicks, Unit.ticks) : (asNanos, Unit.nanoseconds)
+        // A stamp a moment ahead of now: the clocks were read a little apart. One far ahead means nothing.
+        if age < 0 { return age > -1e9 ? (0, unit) : nil }
+        return (UInt64(min(age, 1e18)), unit)
+    }
+}
