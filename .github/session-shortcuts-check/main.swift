@@ -435,6 +435,16 @@ final class StandIn {
         windows().filter { $0.pid == pid && $0.alpha > 0.01 && $0.bounds.width > 100 }.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
     }
 
+    /// The same, waited for: a window is not on screen the moment its app says it is ready.
+    func windowOnceThere() -> Win? {
+        for _ in 0..<80 {
+            if let found = window() { return found }
+            pause(0.1)
+        }
+        print("  no window of pid \(pid) on screen; its windows: \(windows().filter { $0.pid == pid }.map(\.text).joined(separator: "; "))")
+        return nil
+    }
+
     func stop() {
         if process.isRunning { process.terminate(); process.waitUntilExit() }
     }
@@ -935,7 +945,7 @@ func runDriver() {
     pause(3)
     let textEdit = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.TextEdit" }?.processIdentifier ?? -1
     let receiver = Run.receiver
-    guard receiver.launch(directory: directory), receiver.bringToFront(), let window = receiver.window() else {
+    guard receiver.launch(directory: directory), receiver.bringToFront(), let window = receiver.windowOnceThere() else {
         Report.expect("the stand-in for the session app starts and comes to the front", false, "in front: \(frontApp().name)")
         return
     }
@@ -1025,7 +1035,7 @@ func javaReceiver(directory: String) {
         Report.notice("Java", "no Java on this machine; not tried")
         return
     }
-    guard java.launch(directory: directory), java.bringToFront(), let window = java.window() else {
+    guard java.launch(directory: directory), java.bringToFront(), let window = java.windowOnceThere() else {
         Report.notice("Java", "the Java window did not start or come to the front (in front: \(frontApp().name)); not tried. Its log: \(java.lines().joined(separator: " | "))")
         java.stop()
         return
