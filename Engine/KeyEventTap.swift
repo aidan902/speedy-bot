@@ -4,7 +4,7 @@
 // Two taps, at the point where keyboard events enter the system (ahead of macOS's own shortcut handling):
 //  - a watcher that only hears modifier keys. It changes nothing and holds nothing up.
 //  - an active tap for key presses and releases, switched on by the watcher when Command goes down and off again
-//    when the hold is over. Ordinary typing never passes through it.
+//    when the hold is over and no key it took is still down. Until then, other keys pass through it untouched.
 // A key that belongs to the session is taken out of the stream and posted to the session app's process instead.
 //
 // Measured on macOS 15.8, 26.7 and 27.0 (GitHub's Mac runners, December 2026): a tap at either entry point gets
@@ -15,12 +15,14 @@
 // down already as Command goes down; where the system has not listed it yet, the router sees its release come
 // by without its press.
 // The system's list of held keys follows a press only once the press is past the taps (measured there with
-// keys entered by a program; a real keyboard could not be tried). So nothing here asks that list about the very
-// press a tap is looking at, and it is not believed about a key this tap took out of the stream (see `tidy`).
+// keys entered by a program; a real keyboard could not be tried). So a "not down" answer about the very press a
+// tap is looking at is never acted on, and the list is believed about a key this tap took out of the stream only
+// once it has shown that key as down (see `tidy`).
 // What the ScreenConnect client then does with a key could not be measured there: `--check-session-keys` shows it.
 //
 // An active tap holds up the key presses it sees until its callback returns. So both taps are served on a thread
-// of their own that never waits for the main thread, and they only exist while a session app is in front.
+// of their own, which waits for the main thread only for the few quick steps `check` and `stop` take under the
+// same lock, and they only exist while a session app is in front.
 //
 // Swift 6: two things here must stay as they are, because breaking them still compiles.
 //  - The callbacks stay plain functions at file scope, and this class stays off the main actor. Written as a
@@ -290,7 +292,9 @@ public final class KeyEventTap: @unchecked Sendable {
     /// Whether a taken key is still down cannot simply be read off the system's list of held keys: a press this
     /// tap took out of the stream may never get onto that list. So the list is believed only about a key it
     /// has shown as down since the key was taken. Any other taken key is let go when a password field has the
-    /// keyboard, because its release will not be seen; otherwise its release is waited for.
+    /// keyboard, because its release will not be seen; otherwise its release is waited for, until the key is
+    /// pressed again (see `key`) or the taps are removed. A key let go because a password field has the keyboard
+    /// may still be down: its real release then reaches the app in front the ordinary way.
     private func tidy() {
         let hidden = Permissions.secureInputActive
         release(router.dropReleased { key in
@@ -381,13 +385,20 @@ public final class KeyEventTap: @unchecked Sendable {
         lock.lock()
         guard !stopped else { lock.unlock(); return false }
         if let age { stampUnit = age.unit }
+        if kind == .keyDown, !isRepeat, router.holds(keyCode) {
+            // A new press of a key that was taken and never seen let go: its release was lost (a password field
+            // had the keyboard for a moment, say). The session is told before this press goes anywhere.
+            release(router.dropReleased { $0 != keyCode })
+            listed.remove(keyCode)
+        }
         var answer = false
         if !late, router.needsDecision(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat) {
             if shortcutKeyIsDownUnseen(except: keyCode) {
-                // The other shortcut's key is down and its press never came by: it went down with Command, before
-                // the keys were being watched, and this Mac is acting on it. This one stays here with it.
+                // The other shortcut's key is down and its press did not come by in this hold: most likely it went
+                // down with Command, before the keys were being watched, and this Mac is acting on it. This one
+                // stays here with it, so the hold is on one machine whichever way it was.
                 router.keepLocal()
-                SpeedyShared.log.notice("session shortcuts: another shortcut key was down already, unseen; this hold of Command stays on this Mac")
+                SpeedyShared.log.notice("session shortcuts: another shortcut key is down whose press did not come by in this hold; this hold of Command stays on this Mac")
             } else {
                 // Asked without the lock: the answer may take a few milliseconds, and stop() must never wait for it.
                 lock.unlock()

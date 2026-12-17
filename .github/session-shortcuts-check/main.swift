@@ -1396,12 +1396,54 @@ func secureInputMidHold(_ label: String) {
     print("  the receiver saw: \(r.sinceMark.joined(separator: " | "))")
     print("  the taps said: \(Run.taps.sinceMark.isEmpty ? "(nothing)" : Run.taps.sinceMark.joined(separator: " | "))")
     if on, pressed == 1 {
+        // Told while Tab was still down (the system's list never showed the taken press) or only once it was let
+        // go (the list did show it): either is right, and which one it was is itself worth knowing.
         Report.expect("\(label): a key the session app was given is let go there when a password field takes the keyboard",
-                      told == 1 && inAll == 1 && keyTap == false && !IsSecureEventInputEnabled(),
-                      "releases handed over while Secure Input was on \(told), in all \(inAll); key tap on afterwards: \(String(describing: keyTap)); Secure Input still on: \(IsSecureEventInputEnabled())")
+                      inAll == 1 && keyTap == false && !IsSecureEventInputEnabled(),
+                      "releases handed over in all \(inAll); key tap on afterwards: \(String(describing: keyTap)); Secure Input still on: \(IsSecureEventInputEnabled())")
+        Report.notice("\(label): Secure Input while Tab is down", told == 1 ? "the release was handed over while Tab was still down" : "the release was handed over once Tab was let go")
     } else {
         Report.notice("\(label): Secure Input while Tab is down", "not tried as meant: Secure Input came on=\(on), Tab presses handed over=\(pressed), releases \(inAll)")
     }
+}
+
+/// The release of a key that went to the session is lost: a password field has the keyboard for a moment, between
+/// two of the app's looks, just as the key is let go. The next press of that key tells the session it was let go.
+func lostRelease(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). Tab's release is lost, then Tab is pressed again (\(label))")
+    let r = Run.receiver
+    ready()
+    movePointer(to: Run.over)
+    pause(0.8)
+    r.setMark(); Run.taps.setMark()
+    Keyboard.post(commandKey, down: true, flags: .maskCommand); pause(0.06)
+    Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.15)
+    let pressed = r.handedOver("keyDown", tabKey)
+    Keyboard.post(commandKey, down: false, flags: []); pause(0.1)
+    kill(r.pid, SIGUSR2); pause(0.08)
+    let on = IsSecureEventInputEnabled()
+    Keyboard.post(tabKey, down: false, flags: []); pause(0.03)
+    kill(r.pid, SIGUSR2)
+    pause(1.6)
+    let before = r.handedOver("keyUp", tabKey)
+    let waiting = Run.taps.inSystem().first { $0.mask == keyMask }?.enabled
+    Keyboard.post(tabKey, down: true, flags: []); pause(0.1)
+    Keyboard.post(tabKey, down: false, flags: []); pause(0.6)
+    let inAll = r.handedOver("keyUp", tabKey), pressesInAll = r.handedOver("keyDown", tabKey)
+    let keyTap = Run.taps.inSystem().first { $0.mask == keyMask }?.enabled
+    print("  the receiver saw: \(r.sinceMark.joined(separator: " | "))")
+    print("  the taps said: \(Run.taps.sinceMark.isEmpty ? "(nothing)" : Run.taps.sinceMark.joined(separator: " | "))")
+    guard on, pressed == 1 else {
+        Report.notice("\(label): Tab's release lost", "not tried as meant: Secure Input came on=\(on), Tab presses handed over=\(pressed)")
+        return
+    }
+    Report.expect("\(label): a key whose release was lost is let go in the session app once, and the next press of it stays on this Mac",
+                  inAll == 1 && pressesInAll == 1 && keyTap == false && !IsSecureEventInputEnabled(),
+                  "releases handed over \(inAll), presses \(pressesInAll); key tap on afterwards: \(String(describing: keyTap)); Secure Input still on: \(IsSecureEventInputEnabled())")
+    Report.notice("\(label): Tab's release lost",
+                  before == 1 ? "the session was told before Tab was pressed again (the release was seen, or a look fell while the password field had the keyboard)"
+                              : "the session was told when Tab was pressed again; until then the key tap was on: \(String(describing: waiting))")
 }
 
 /// Stands in for another program's key tap that sits behind the app's taps and takes its time over every press
@@ -1425,7 +1467,7 @@ func safeguardCounts() -> [Int] {
     pause(1.5)   // the system log is written a moment behind
     let logged = shell("/usr/bin/log", ["show", "--last", "30m", "--style", "compact", "--predicate", "subsystem == \"net.fm.speedybot\""])
     let lines = logged.split(separator: "\n").map(String.init)
-    return ["was down before ⌘ was", "whose press never came by", "another shortcut key was down already"].map { reason in lines.filter { $0.contains(reason) }.count }
+    return ["was down before ⌘ was", "whose press never came by", "whose press did not come by in this hold"].map { reason in lines.filter { $0.contains(reason) }.count }
 }
 
 /// ⌘ and Tab in the same instant, with another program's tap behind the app's that holds Tab's press up. When
@@ -1589,6 +1631,7 @@ func runDriver() {
         slowTapBehind("the app's controller")
         secureInput("the app's controller")
         secureInputMidHold("the app's controller")
+        lostRelease("the app's controller")
         endedSession("the app's controller")
         fullScreen("the app's controller", display: display)
         stoppedMidHold("the app's controller")
@@ -1620,6 +1663,7 @@ func runDriver() {
         commandUpFirst("key taps, posted to the process")
         slowTapBehind("key taps, posted to the process")
         secureInputMidHold("key taps, posted to the process")
+        lostRelease("key taps, posted to the process")
         afterScreenshot("key taps, posted to the process")
         stoppedMidHold("key taps, posted to the process")
     } else {
@@ -1646,7 +1690,7 @@ func runDriver() {
     let lines = logged.split(separator: "\n").map(String.init)
     for line in lines.suffix(260) { print("  " + line) }
     func count(_ text: String) -> Int { lines.filter { $0.contains(text) }.count }
-    Report.notice("the app's log", "\(lines.count) lines; to the session: \(count("goes to the session")), stayed on this Mac: \(count("stays on this Mac (pointer")); a hold kept here because a shortcut key was down before ⌘: \(count("was down before ⌘ was")), because one was let go whose press never came by: \(count("whose press never came by")), because the other one was down unseen: \(count("another shortcut key was down already")), because a press came too late: \(count("too late to be sent"))")
+    Report.notice("the app's log", "\(lines.count) lines; to the session: \(count("goes to the session")), stayed on this Mac: \(count("stays on this Mac (pointer")); a hold kept here because a shortcut key was down before ⌘: \(count("was down before ⌘ was")), because one was let go whose press never came by: \(count("whose press never came by")), because the other one was down unseen: \(count("whose press did not come by in this hold")), because a press came too late: \(count("too late to be sent"))")
 }
 
 /// The ScreenConnect client is a Java program. What does Java make of keys that are handed over?
