@@ -1,6 +1,7 @@
 # TEMPORARY: checks the ⌘Space / ⌘Tab change on real Macs while it is being written. Not part of the app.
-# Builds the app with Xcode (it cannot be compiled where the change was written) and runs its self-test.
-# (The measurements on macOS 15, 26 and 27 that the change rests on ran from the two commits before this one.)
+#  - build: builds the app with Xcode (it cannot be compiled where the change was written) and runs its self-test.
+#  - keys:  runs the app's own key-tap code against a stand-in for the ScreenConnect window and presses the keys
+#           (.github/session-shortcuts-check).
 # To be removed again before the pull request is ready.
 name: Session shortcuts check (temporary)
 
@@ -51,4 +52,68 @@ jobs:
           else
             echo "::notice title=build and self-test::$(tail -n 2 "$RUNNER_TEMP/build.txt" | tr '\n' ' ')"
           fi
+          exit "$status"
+
+  keys:
+    name: The real key taps (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Get the code
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Build the check around the app's own files
+        run: |
+          sw_vers
+          swiftc --version
+          out="$RUNNER_TEMP/check"
+          mkdir -p "$out/java"
+          # The app's files as they are, in the language mode the app is built in.
+          parts() {
+            swiftc -swift-version "$1" -O -enable-testing -parse-as-library -emit-module -emit-library -module-name SpeedyParts \
+              -emit-module-path "$out/SpeedyParts.swiftmodule" -o "$out/libSpeedyParts.dylib" \
+              Engine/SessionKeyRouter.swift Engine/KeyEventTap.swift Engine/Permissions.swift Engine/HotKey.swift Engine/KeyMap.swift \
+              Shared/SharedState.swift App/SessionShortcuts.swift .github/session-shortcuts-check/StandIns.swift
+          }
+          if ! parts 6 > "$out/parts.txt" 2>&1; then
+            cat "$out/parts.txt"
+            echo "::warning::the app's files did not compile in Swift 6 mode with this compiler; the check uses Swift 5 mode here"
+            parts 5
+          else
+            grep -E 'warning: |error: ' "$out/parts.txt" | sort -u | head -20 || true
+          fi
+          status=0
+          swiftc -swift-version 5 -I "$out" -L "$out" -lSpeedyParts -Xlinker -rpath -Xlinker "$out" -o "$out/check" \
+            .github/session-shortcuts-check/main.swift > "$out/main.txt" 2>&1 || status=$?
+          grep -E 'error: ' "$out/main.txt" | sort -u | head -9 | while IFS= read -r line; do echo "::error::${line}"; done || true
+          if [ "$status" -ne 0 ]; then cat "$out/main.txt"; exit "$status"; fi
+          grep -E 'warning: ' "$out/main.txt" | sort -u | head -20 || true
+          # A Java window as well, when there is a JDK: the ScreenConnect client is a Java app.
+          jdk=""
+          for candidate in "${JAVA_HOME_17_arm64:-}" "${JAVA_HOME_17_X64:-}" "$(/usr/libexec/java_home -v 17 2>/dev/null || true)" \
+                           "${JAVA_HOME_21_arm64:-}" "${JAVA_HOME_21_X64:-}" "$(/usr/libexec/java_home 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate/bin/javac" ]; then jdk="$candidate"; break; fi
+          done
+          if [ -n "$jdk" ]; then
+            "$jdk/bin/java" -version 2>&1 | head -2
+            "$jdk/bin/javac" -d "$out/java" .github/session-shortcuts-check/Receiver.java
+            echo "CHECK_JAVA=$jdk/bin/java" >> "$GITHUB_ENV"
+            echo "CHECK_JAVA_CLASSES=$out/java" >> "$GITHUB_ENV"
+          else
+            echo "::notice::no JDK on this runner: the Java stand-in is not tried here"
+          fi
+      - name: Press the keys
+        run: |
+          status=0
+          "$RUNNER_TEMP/check/check" driver 2>&1 | tee "$RUNNER_TEMP/check.txt" || status=$?
+          grep '^FAILED ' "$RUNNER_TEMP/check.txt" | head -10 | while IFS= read -r line; do echo "::error::${line#FAILED }"; done || true
+          grep '^NOTICE ' "$RUNNER_TEMP/check.txt" | head -9 | while IFS= read -r line; do echo "::notice::${line#NOTICE }"; done || true
+          echo "::notice::$(grep '^RESULT ' "$RUNNER_TEMP/check.txt" | tail -n 1) (exit status $status)"
           exit "$status"
