@@ -27,7 +27,8 @@ public struct SystemShortcut: Sendable, Equatable {
 ///
 /// The choice is made once per hold of the Command key, at the first shortcut key that goes down, and kept
 /// until Command is let go: ⌘Tab-Tab-Tab is one trip through one machine's app switcher, wherever the pointer
-/// drifts meanwhile. A key whose press went to the session has its release sent there too.
+/// drifts meanwhile. A key whose press went to the session has its release sent there too. A hold in which a
+/// screenshot was started first (⇧⌘4) is this Mac's without asking.
 public struct SessionKeyRouter: Sendable {
     public enum Kind: Sendable { case keyDown, keyUp, flagsChanged }
     public enum Verdict: Sendable, Equatable { case pass, redirect, swallow }
@@ -39,6 +40,10 @@ public struct SessionKeyRouter: Sendable {
     public static let command: UInt64 = 0x0010_0000
     /// Caps Lock, fn and the number-pad bit say nothing about which shortcut was pressed.
     public static let modifierMask: UInt64 = shift | control | option | command
+    /// The keys of macOS's own screenshot shortcuts: 3, 4, 5 and 6 on the top row, pressed with ⇧⌘ (checked
+    /// against the key codes in --selftest). What is pressed next in the same hold belongs to the screenshot
+    /// (⇧⌘4, then Space, picks a window), so that hold is this Mac's.
+    public static let screenshotKeys: Set<UInt16> = [20, 21, 23, 22]
 
     /// The shortcuts that are switched on.
     public var shortcuts: [SystemShortcut]
@@ -107,6 +112,11 @@ public struct SessionKeyRouter: Sendable {
                 swallowed.insert(keyCode)
                 return .swallow
             }
+            // A screenshot has just been started on this Mac. The keys that follow in this hold are part of it,
+            // and the tool's crosshair is not on screen yet to say so.
+            if remote == nil, modifiers & (Self.command | Self.shift) == Self.command | Self.shift, Self.screenshotKeys.contains(keyCode) {
+                remote = false
+            }
             return .pass
         case .keyUp:
             // Whatever is held by now: the release follows its press.
@@ -125,6 +135,9 @@ public struct SessionKeyRouter: Sendable {
 
     /// The keys whose press went to the session and whose release has not.
     public var down: [UInt16] { redirected.sorted() }
+
+    /// This key's press was taken (sent to the session, or dropped) and it has not been let go yet.
+    public func holds(_ keyCode: UInt16) -> Bool { redirected.contains(keyCode) || swallowed.contains(keyCode) }
 
     /// Forgets taken keys that are no longer down (their release never came by). Returns those whose press went
     /// to the session: the session still has to be told that they were let go.

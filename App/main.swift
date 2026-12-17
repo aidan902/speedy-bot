@@ -338,6 +338,16 @@ if CommandLine.arguments.contains("--selftest") {
         expect("none switched on", route([cmdDown, down(tab, cmd), down(space, cmd)], over: [true], shortcuts: []), "--- asked=0 down=[]")
         // A key still down when the taps go away is reported, so it can be let go on the remote.
         expect("still down", route([cmdDown, down(tab, cmd), down(space, cmd)], over: [true]), "-RR asked=1 down=[48, 49]")
+        // A screenshot started in this hold (⇧⌘4): what follows is the screenshot's, Space above all, and nobody is
+        // asked. The next hold is asked again; other keys with ⇧⌘ change nothing, nor do the digits on their own.
+        let three = UInt16(kVK_ANSI_3), four = UInt16(kVK_ANSI_4), five = UInt16(kVK_ANSI_5), six = UInt16(kVK_ANSI_6), right = UInt16(kVK_RightArrow)
+        expect("screenshot keys", SessionKeyRouter.screenshotKeys.sorted().map { String($0) }.joined(separator: " "), [three, four, five, six].sorted().map { String($0) }.joined(separator: " "))
+        expect("screenshot, then space", route([cmdDown, mods(cmd | shift), down(four, cmd | shift), up(four, cmd | shift), mods(cmd), down(space, cmd), up(space, cmd), cmdUp], over: [true]), "-------- asked=0 down=[]")
+        expect("screenshot to the clipboard, then tab", route([mods(cmd | shift | ctrl), down(three, cmd | shift | ctrl), up(three, cmd | shift | ctrl), mods(cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "------- asked=0 down=[]")
+        expect("the hold after a screenshot", route([cmdDown, mods(cmd | shift), down(five, cmd | shift), up(five, cmd | shift), cmdUp, cmdDown, down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "------RR- asked=1 down=[]")
+        expect("a screenshot key once the session has the hold", route([cmdDown, down(tab, cmd), up(tab, cmd), mods(cmd | shift), down(four, cmd | shift), up(four, cmd | shift), mods(cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-RR----RR- asked=1 down=[]")
+        expect("other keys with shift leave the hold open", route([cmdDown, mods(cmd | shift), down(right, cmd | shift), up(right, cmd | shift), mods(cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-----RR- asked=1 down=[]")
+        expect("the digits without shift", route([cmdDown, down(four, cmd), up(four, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "---RR- asked=1 down=[]")
 
         // The key tap is only on while a hold of Command may still go to the session, or a taken key is down.
         var router = SessionKeyRouter(shortcuts: [.spotlight, .appSwitcher], guarded: [q])
@@ -362,13 +372,21 @@ if CommandLine.arguments.contains("--selftest") {
         _ = feed(down(q, cmd), over: true)
         let gone = router.dropReleased { $0 == tab }
         expect("lost releases", "\(gone) \(router.down) \(feed(up(q, cmd), over: true)) \(feed(up(space, cmd), over: true)) \(feed(up(tab, cmd), over: true)) \(feed(cmdUp, over: true))", "[49] [48] -1 -1 R1 -0")
+        // Once a screenshot has begun the key tap has nothing left to watch for in that hold.
+        expect("key tap: off once a screenshot has begun", [feed(cmdDown, over: true), feed(mods(cmd | shift), over: true), feed(down(four, cmd | shift), over: true), feed(up(four, cmd | shift), over: true), feed(cmdUp, over: true)].joined(separator: " "), "-1 -1 -0 -0 -0")
+        // Which keys the session is holding (the watcher asks, to tell a key it never saw go down).
+        let taken = [feed(cmdDown, over: true), feed(down(tab, cmd), over: true)].joined(separator: " ")
+        let heldNow = "\(router.holds(tab)) \(router.holds(space))"
+        let letGo = [feed(up(tab, cmd), over: true), feed(cmdUp, over: true)].joined(separator: " ")
+        expect("a taken key is held until its release", "\(taken) \(heldNow) \(letGo) \(router.holds(tab))", "-1 R1 true false R1 -0 false")
 
         // Where the pointer is. The session app is process 7, Speedy Bot 99; windows are listed front to back.
         typealias W = SessionPointer.Window
         let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
-        func found(_ x: Double, _ y: Double, _ list: [W], displays: [CGRect] = [screen]) -> (place: SessionPointer.Place, session: W?) {
+        func found(_ x: Double, _ y: Double, _ list: [W], displays: [CGRect] = [screen]) -> SessionPointer.Located {
             SessionPointer.locate(CGPoint(x: x, y: y), client: 7, in: list, displays: displays, me: 99)
         }
+        func cause(_ x: Double, _ y: Double, _ list: [W]) -> String { found(x, y, list).cause.map(SessionPointer.describe) ?? "none" }
         func spot(_ x: Double, _ y: Double, _ list: [W]) -> String { "\(found(x, y, list).place)" }
         let session = W(id: 70, pid: 7, bounds: CGRect(x: 100, y: 100, width: 1200, height: 800), title: "ScreenConnect - LAB-ROOM12 - Connected")
         let chat = W(id: 71, pid: 7, bounds: CGRect(x: 900, y: 300, width: 500, height: 400), title: "Chat - LAB-ROOM12")
@@ -410,6 +428,22 @@ if CommandLine.arguments.contains("--selftest") {
         expect("a menu over it", spot(500, 500, [menu] + desk + [session]), "covered")
         expect("beside the menu", spot(800, 500, [menu] + desk + [session]), "session")
         expect("Speedy Bot's own note", spot(500, 500, [W(id: 99, pid: 99, layer: 25, bounds: menu.bounds)] + desk + [session]), "session")
+        expect("the log says what was in the way", "\(cause(500, 500, [menu] + desk + [session])) | \(cause(1100, 200, desk + [other, session])) | \(cause(500, 500, desk + [session]))", "Finder, level 101, 260 × 600 | Notes, level 0, 600 × 600 | none")
+        // The pointer's own picture can be a window of the system's, and then it is under the pointer wherever
+        // that goes (measured). It covers nothing; what lies under it still does.
+        let cursor = W(id: 26, pid: 3, owner: "Window Server", layer: SessionPointer.cursorLevel, bounds: CGRect(x: 495, y: 495, width: 17, height: 23))
+        expect("the pointer's level is above all others", String(SessionPointer.cursorLevel >= 2_000_000_000), "true")
+        expect("the pointer's own picture", spot(500, 500, [cursor] + desk + [session]), "session")
+        expect("a menu under the pointer's picture", spot(500, 500, [cursor, menu] + desk + [session]), "covered")
+        // A screenshot under way (⇧⌘4, ⇧⌘5): the tool's window lies over the whole screen, under whatever name this
+        // Mac's language gives it. The small picture it leaves in the corner is only in the way where it is.
+        let overlay = W(id: 27, pid: 8, owner: "Screenshot", layer: 24, bounds: screen)
+        expect("a screenshot under way", "\(spot(500, 500, [overlay] + desk + [session])) \(spot(50, 500, [overlay] + desk + [session])) (\(cause(500, 500, [overlay] + desk + [session])))", "screenshot screenshot (Screenshot, level 24, 1728 × 1117)")
+        expect("a screenshot under way, in another language", spot(500, 500, [W(id: 27, pid: 8, owner: "Bildschirmfoto", program: "screencaptureui", layer: 24, bounds: screen)] + desk + [session]), "screenshot")
+        expect("the screenshot tool's own shield (macOS 27)", spot(500, 500, [W(id: 28, pid: 10, owner: "screencapture", program: "screencapture", layer: 1498, bounds: screen, title: "touchshield")] + desk + [session]), "screenshot")
+        let thumbnail = W(id: 29, pid: 8, owner: "Screenshot", layer: 24, bounds: CGRect(x: 1080, y: 760, width: 200, height: 130))
+        expect("the corner picture afterwards", "\(spot(500, 500, [thumbnail] + desk + [session])) \(spot(1100, 800, [thumbnail] + desk + [session]))", "session covered")
+        expect("another program's window over the whole screen is not a screenshot", spot(500, 500, [W(id: 30, pid: 11, owner: "Zoom", program: "zoom.us", layer: 25, bounds: screen)] + desk + [session]), "session")
         // This Mac's search is open: Spotlight up to macOS 26, Siri on macOS 27. Its icon in the menu bar is not that.
         expect("Spotlight open", spot(500, 500, [W(id: 24, pid: 4, owner: "Spotlight", layer: 23, bounds: CGRect(x: 564, y: 220, width: 600, height: 365))] + desk + [session]), "searchOpen")
         expect("Siri's search open", spot(500, 500, [W(id: 25, pid: 6, owner: "Siri", layer: 23, bounds: CGRect(x: 544, y: 220, width: 640, height: 57))] + desk + [session]), "searchOpen")
@@ -440,6 +474,8 @@ if CommandLine.arguments.contains("--selftest") {
         expect("a window too new for the list", settled(keyboard: 7, under: 555), "covered")
         expect("no window found", settled(keyboard: 7, under: 0), "session")
         expect("never upgrades", "\(SessionPointer.settle(found(50, 500, list), client: 7, keyboard: 7, under: 70, in: list))", "elsewhere")
+        let withCursor = [cursor] + list
+        expect("the pointer's own picture is what a click would reach", "\(SessionPointer.settle(found(500, 500, withCursor), client: 7, keyboard: 7, under: 26, in: withCursor))", "session")
         // When Accessibility does not say who has the keyboard, the window in front of all the others has to be the
         // session app's. (Another app came forward and the taps have not been told yet.) Speedy Bot's own do not count.
         let behind = desk + [other, session]

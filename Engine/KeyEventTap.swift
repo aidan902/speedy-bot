@@ -8,9 +8,11 @@
 // A key that belongs to the session is taken out of the stream and posted to the session app's process instead.
 //
 // Measured on macOS 15.8, 26.7 and 27.0 (GitHub's Mac runners, December 2026): a tap at either entry point gets
-// ⌘Tab and ⌘Space before macOS acts on them; the key tap is on within a millisecond of Command going down, in
-// time for a key that follows it at once; a key posted to another app's process arrives there, press and release.
-// What the ScreenConnect client then does with it could not be measured there: `--check-session-keys` shows it.
+// ⌘Tab and ⌘Space before macOS acts on them; a key posted to another app's process arrives there, press and
+// release, also in a Java window like the ScreenConnect client's. The key tap is on in time for a key that
+// follows Command the way fingers press it. A key that goes down in the very same instant as Command can get
+// by before the key tap is on: this Mac then acts on it, and `watch` keeps the whole hold here.
+// What the ScreenConnect client then does with a key could not be measured there: `--check-session-keys` shows it.
 //
 // An active tap holds up the key presses it sees until its callback returns. So both taps are served on a thread
 // of their own that never waits for the main thread, and they only exist while a session app is in front.
@@ -294,8 +296,23 @@ public final class KeyEventTap: @unchecked Sendable {
         guard !stopped else { return }
         heard &+= 1
         guard !ours else { return }
+        let wasDown = router.commandIsDown
         _ = router.handle(.flagsChanged, keyCode: 0, flags: flags, decide: { false })
         setKeys()
+        // Command has just gone down and a shortcut key is down already: pressed in the very same instant, it
+        // came by before the key tap was on, and this Mac is acting on it (or it was being held, which is no
+        // press of the shortcut at all). Nothing later in this hold may go to the session, or one hold would
+        // work on both machines. Asked after the key tap is on, so no press can slip in between the two.
+        if !wasDown, router.commandIsDown, router.wantsKeys, shortcutKeyIsDownUnseen() {
+            router.keepLocal()
+            setKeys()
+            SpeedyShared.log.notice("session shortcuts: a shortcut key was down before ⌘ was; this hold of Command stays on this Mac")
+        }
+    }
+
+    /// Call with the lock held. One of the shortcut keys is down, and its press never passed the key tap.
+    private func shortcutKeyIsDownUnseen() -> Bool {
+        router.shortcuts.contains { !router.holds($0.keyCode) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0.keyCode)) }
     }
 
     /// A key went down or up while the key tap is on. True when it was taken out of the stream.
