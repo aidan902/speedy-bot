@@ -321,6 +321,17 @@ if CommandLine.arguments.contains("--selftest") {
         expect("held through a remote hold", route([down(space, 0), cmdDown, down(tab, cmd), down(space, cmd, repeats: true), up(space, cmd), up(tab, cmd), cmdUp], over: [true]), "--Rx-R- asked=1 down=[]")
         // A press that arrives too late to be sure this Mac has not acted on it stays here, with the rest of the hold.
         expect("late", route([cmdDown, down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "------ asked=0 down=[]")
+        // A shortcut key is let go and nobody saw it go down in this hold: its press came in the same instant as
+        // Command, before the keys were being watched, and this Mac acted on it. The rest of that hold stays here
+        // without asking; the next hold is asked about again.
+        expect("a release without its press", route([cmdDown, up(tab, cmd), down(tab, cmd), up(tab, cmd), down(space, cmd), up(space, cmd), cmdUp], over: [true]), "------- asked=0 down=[]")
+        expect("the hold after such a release", route([cmdDown, up(tab, cmd), cmdUp, cmdDown, down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "----RR- asked=1 down=[]")
+        // Not so when the press did come by (with other modifiers, say), for a key that is no shortcut's, or for a
+        // key the session was given in the hold before.
+        expect("a press with other modifiers is a press", route([mods(cmd | opt), down(space, cmd | opt), up(space, cmd | opt), mods(cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "----RR- asked=1 down=[]")
+        expect("another key's release", route([cmdDown, up(q, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "--RR- asked=1 down=[]")
+        expect("the release of a key from the hold before", route([cmdDown, down(tab, cmd), cmdUp, cmdDown, up(tab, cmd), down(space, cmd), up(space, cmd), cmdUp], over: [true]), "-R--RRR- asked=2 down=[]")
+        expect("a release without its press, only the other shortcut switched on", route([cmdDown, up(tab, cmd), down(space, cmd), up(space, cmd), cmdUp], over: [true], shortcuts: [.spotlight]), "--RR- asked=1 down=[]")
         // A release follows its press: to the session when Command came up first, to this Mac when the press stayed here.
         expect("command up first", route([cmdDown, down(tab, cmd), cmdUp, up(tab, 0)], over: [true]), "-R-R asked=1 down=[]")
         expect("local press, local release", route([cmdDown, down(tab, cmd), cmdUp, cmdDown, up(tab, cmd), cmdUp], over: [false]), "------ asked=1 down=[]")
@@ -379,6 +390,15 @@ if CommandLine.arguments.contains("--selftest") {
         let heldNow = "\(router.holds(tab)) \(router.holds(space))"
         let letGo = [feed(up(tab, cmd), over: true), feed(cmdUp, over: true)].joined(separator: " ")
         expect("a taken key is held until its release", "\(taken) \(heldNow) \(letGo) \(router.holds(tab))", "-1 R1 true false R1 -0 false")
+        // A release without its press closes the hold for the session, and the key tap has nothing left to watch.
+        expect("key tap: off once a key is let go that nobody saw go down",
+               "\(feed(cmdDown, over: true)) \(router.holdIsOpen) \(feed(up(tab, cmd), over: true)) \(router.holdIsOpen) \(router.needsDecision(.keyDown, keyCode: space, flags: cmd)) \(feed(cmdUp, over: true))",
+               "-1 true -0 false false -0")
+        // Which keys being down is accounted for (the taps ask, to tell a key whose press never came by): one whose
+        // press came by in this hold, whatever was held with it, and one that was taken and is still down.
+        let seenInHold = "\(feed(cmdDown, over: true)) \(router.knows(tab)) \(feed(down(tab, cmd | opt), over: true)) \(router.knows(tab)) \(router.holds(tab)) \(feed(up(tab, cmd | opt), over: true)) \(router.holdIsOpen)"
+        let seenAfterwards = "\(feed(down(space, cmd), over: true)) \(feed(cmdUp, over: true)) \(router.knows(tab)) \(router.knows(space)) \(feed(up(space, 0), over: true)) \(router.knows(space))"
+        expect("which presses are accounted for", "\(seenInHold) | \(seenAfterwards)", "-1 false -1 true false -1 true | R1 -1 false true R0 false")
 
         // Where the pointer is. The session app is process 7, Speedy Bot 99; windows are listed front to back.
         typealias W = SessionPointer.Window

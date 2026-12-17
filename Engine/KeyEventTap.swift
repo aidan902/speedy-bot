@@ -11,7 +11,12 @@
 // ⌘Tab and ⌘Space before macOS acts on them; a key posted to another app's process arrives there, press and
 // release, also in a Java window like the ScreenConnect client's. The key tap is on in time for a key that
 // follows Command the way fingers press it. A key that goes down in the very same instant as Command can get
-// by before the key tap is on: this Mac then acts on it, and `watch` keeps the whole hold here.
+// by before the key tap is on: this Mac then acts on it, and the whole hold is kept here. `watch` finds the key
+// down already as Command goes down; where the system has not listed it yet, the router sees its release come
+// by without its press.
+// The system's list of held keys follows a press only once the press is past the taps (measured there with
+// keys entered by a program; a real keyboard could not be tried). So nothing here asks that list about the very
+// press a tap is looking at, and it is not believed about a key this tap took out of the stream (see `tidy`).
 // What the ScreenConnect client then does with a key could not be measured there: `--check-session-keys` shows it.
 //
 // An active tap holds up the key presses it sees until its callback returns. So both taps are served on a thread
@@ -93,6 +98,8 @@ public final class KeyEventTap: @unchecked Sendable {
     private var heardBefore: UInt32 = 0
     /// The system's own count of modifier-key events when the watcher was last known to be hearing them.
     private var countedThen: UInt32 = 0
+    /// Taken keys that the system's list of held keys has shown as down since they were taken (see `tidy`).
+    private var listed: Set<UInt16> = []
 
     /// `client`: the session app the shortcuts go to. `guarded`: see SessionKeyRouter.guarded.
     public init(client: pid_t, shortcuts: [SystemShortcut], guarded: Set<UInt16> = [], delivery: Delivery = .process,
@@ -211,6 +218,7 @@ public final class KeyEventTap: @unchecked Sendable {
         if let keys { CGEvent.tapEnable(tap: keys, enable: false) }
         if let watcher { CGEvent.tapEnable(tap: watcher, enable: false) }
         release(router.reset())
+        listed = []
         if let loop {
             // Asked from inside the run loop: CFRunLoopStop from outside is ignored by a run loop that has not
             // begun to run yet, and the thread would then wait forever.
@@ -255,10 +263,23 @@ public final class KeyEventTap: @unchecked Sendable {
         CGEvent.tapEnable(tap: keys, enable: wanted)
     }
 
-    /// Call with the lock held, while Command is up. Keys that were taken and are no longer down have lost their
-    /// release (a password field took the keyboard meanwhile, say): the session is told that they were let go.
+    /// Call with the lock held, while Command is up. A key that was taken and has lost its release (a password
+    /// field took the keyboard meanwhile, say) is let go: the session is told so.
+    ///
+    /// Whether a taken key is still down cannot simply be read off the system's list of held keys: a press this
+    /// tap took out of the stream may never get onto that list. So the list is believed only about a key it
+    /// has shown as down since the key was taken. Any other taken key is let go when a password field has the
+    /// keyboard, because its release will not be seen; otherwise its release is waited for.
     private func tidy() {
-        release(router.dropReleased { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) })
+        let hidden = Permissions.secureInputActive
+        release(router.dropReleased { key in
+            if CGEventSource.keyState(.hidSystemState, key: CGKeyCode(key)) {
+                listed.insert(key)
+                return true
+            }
+            return !listed.contains(key) && !hidden
+        })
+        listed = listed.filter { router.holds($0) }
     }
 
     /// Lets go, in the session app, of keys whose press went there and whose release no longer will.
@@ -303,6 +324,8 @@ public final class KeyEventTap: @unchecked Sendable {
         // came by before the key tap was on, and this Mac is acting on it (or it was being held, which is no
         // press of the shortcut at all). Nothing later in this hold may go to the session, or one hold would
         // work on both machines. Asked after the key tap is on, so no press can slip in between the two.
+        // (A press that is still on its way through other programs' taps is not listed as down yet. Then the
+        // router keeps the hold here when the key's release comes by, and `key` when another shortcut follows.)
         if !wasDown, router.commandIsDown, router.wantsKeys, shortcutKeyIsDownUnseen() {
             router.keepLocal()
             setKeys()
@@ -310,9 +333,12 @@ public final class KeyEventTap: @unchecked Sendable {
         }
     }
 
-    /// Call with the lock held. One of the shortcut keys is down, and its press never passed the key tap.
-    private func shortcutKeyIsDownUnseen() -> Bool {
-        router.shortcuts.contains { !router.holds($0.keyCode) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0.keyCode)) }
+    /// Call with the lock held. One of the shortcut keys is down, and the router knows of no press of it. `except`:
+    /// the key whose press is being looked at right now, which the system may or may not list as down already.
+    private func shortcutKeyIsDownUnseen(except: UInt16? = nil) -> Bool {
+        router.shortcuts.contains {
+            $0.keyCode != except && !router.knows($0.keyCode) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0.keyCode))
+        }
     }
 
     /// A key went down or up while the key tap is on. True when it was taken out of the stream.
@@ -334,15 +360,32 @@ public final class KeyEventTap: @unchecked Sendable {
         guard !stopped else { lock.unlock(); return false }
         var answer = false
         if !late, router.needsDecision(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat) {
-            // Asked without the lock: the answer may take a few milliseconds, and stop() must never wait for it.
-            lock.unlock()
-            answer = decide(client, keyCode)
-            late = Self.now - arrived > Self.patience
-            lock.lock()
-            guard !stopped else { lock.unlock(); return false }
+            if shortcutKeyIsDownUnseen(except: keyCode) {
+                // The other shortcut's key is down and its press never came by: it went down with Command, before
+                // the keys were being watched, and this Mac is acting on it. This one stays here with it.
+                router.keepLocal()
+                SpeedyShared.log.notice("session shortcuts: another shortcut key was down already, unseen; this hold of Command stays on this Mac")
+            } else {
+                // Asked without the lock: the answer may take a few milliseconds, and stop() must never wait for it.
+                lock.unlock()
+                answer = decide(client, keyCode)
+                late = Self.now - arrived > Self.patience
+                lock.lock()
+                guard !stopped else { lock.unlock(); return false }
+            }
         }
         defer { lock.unlock() }
+        let open = router.holdIsOpen
         let verdict = router.handle(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat, late: late, decide: { answer })
+        if kind == .keyUp {
+            listed.remove(keyCode)
+            if open, !router.holdIsOpen {
+                SpeedyShared.log.notice("session shortcuts: a shortcut key was let go whose press never came by; this hold of Command stays on this Mac")
+            }
+        } else if verdict != .pass, router.holds(keyCode), CGEventSource.keyState(.hidSystemState, key: CGKeyCode(keyCode)) {
+            // The system lists this key as down although its press stops here: its list can be believed about it.
+            listed.insert(keyCode)
+        }
         if verdict == .redirect {
             // macOS does not pass on a key event that is marked as a repeat.
             event.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
