@@ -692,6 +692,12 @@ if CommandLine.arguments.contains("--selftest") {
     expect("no room on the right: left of it", "\(Int(atRight.x))", "\(2800 - Int(PasswordPicker.panelWidth) - 6)")
     let noRoom = PasswordPicker.origin(beside: screenArea, size: panelSize, visible: screenArea)
     expect("no room either side: just inside", "\(Int(noRoom.x))", "\(3440 - Int(PasswordPicker.panelWidth) - 8)")
+    // A width saved on a big screen, opened on a laptop's (with the laptop left of the main screen).
+    let laptop = NSRect(x: -1512, y: 0, width: 1512, height: 944)
+    let tooWide = PasswordPicker.panelSize(beside: NSRect(x: -1400, y: 100, width: 900, height: 700), visible: laptop, width: 1800)
+    expect("saved width wider than the screen: screen width", "\(Int(tooWide.width))", "1512")
+    let onLaptop = PasswordPicker.origin(beside: NSRect(x: -1400, y: 100, width: 900, height: 700), size: tooWide, visible: laptop)
+    expect("panel as wide as the screen starts at its left edge", "\(Int(onLaptop.x))", "-1512")
     let words = OnePassword.ranked([OnePassword.Item(id: "x", title: "accounts.example.com (billing@machinery.example)", username: "", vault: "V", urls: []),
                                     OnePassword.Item(id: "m", title: "Mac Studio", username: "", vault: "V", urls: []),
                                     OnePassword.Item(id: "b", title: "MacBook Pro", username: "", vault: "V", urls: [])],

@@ -150,7 +150,8 @@ final class AppState: ObservableObject {
     /// What a row of the 1Password panel shows, left to right.
     @Published var passwordSlots: [PanelSlot] = PanelSlot.order
     func movePasswordSlot(_ slot: PanelSlot, by step: Int) {
-        passwordSlots = PanelSlot.moved(slot, by: step, in: passwordSlots)
+        // From the stored order, which the panel's own Move Left / Move Right may have changed since.
+        passwordSlots = PanelSlot.moved(slot, by: step, in: PanelSlot.order)
         PanelSlot.order = passwordSlots
     }
     func resetPasswordSlots() {
@@ -216,8 +217,27 @@ final class AppState: ObservableObject {
         sessionAppSwitcher = appSwitcher || none
         sessionWindowsKeys = windowsKeys || none
         // Off unless chosen; someone who had ⌘V ticked under the Mac shortcuts (with those on) keeps it.
-        computerPaste = SpeedyShared.defaults.object(forKey: SpeedyShared.computerPasteKey) as? Bool
-            ?? (SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false) && SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true))
+        if let stored = SpeedyShared.defaults.object(forKey: SpeedyShared.computerPasteKey) as? Bool {
+            computerPaste = stored
+        } else {
+            // First run after 0.8.0, where ⌘V was a fourth tick under the Mac shortcuts: carry it over and store it
+            // (init does not run didSet), so it no longer follows the Mac shortcuts switch.
+            let hadCommandV = SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true)
+            let hadShortcuts = SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false)
+            computerPaste = hadShortcuts && hadCommandV
+            SpeedyShared.defaults.set(hadShortcuts && hadCommandV, forKey: SpeedyShared.computerPasteKey)
+            // ⌘V was all that was ticked: the Mac shortcuts had nothing else to do, so they stay off rather than
+            // turning ⌘Space, ⌘Tab and the Windows keys on.
+            if none, hadShortcuts, hadCommandV {
+                sessionShortcuts = false
+                SpeedyShared.defaults.set(false, forKey: SpeedyShared.sessionShortcutsKey)
+            }
+        }
+        if none {   // store what is read, so the next switch-on starts from all three
+            for key in [SpeedyShared.sessionSpotlightKey, SpeedyShared.sessionAppSwitcherKey, SpeedyShared.sessionWindowsKeysKey] {
+                SpeedyShared.defaults.set(true, forKey: key)
+            }
+        }
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -590,7 +610,8 @@ final class AppState: ObservableObject {
     /// to the session behind it.
     func passwordSearchChanged(open: Bool) {
         sessionKeys.setPaused(open)
-        if !open { typer.resyncShortcuts() }
+        typer.setSearchOpen(open)
+        if !open { passwordSlots = PanelSlot.order }   // buttons may have been moved in the panel
     }
 
     /// The capture shortcut was used: the screenshot that follows was taken from the session.

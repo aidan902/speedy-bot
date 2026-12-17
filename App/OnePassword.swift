@@ -547,7 +547,9 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             guard let self, event.window === self.panel, let model = self.model else { return event }
             switch Int(event.keyCode) {
             case 53: self.close(); return nil   // Esc
-            case 18, 19, 20, 21, 23 where model.query.isEmpty:   // 1-5 with no search typed: that row, the suggested way
+            case 18, 19, 20, 21, 23:             // 1-5 with no search typed: that row, the suggested way
+                // (`where` would bind to the last number only, so 1-4 typed into a search would pick a login.)
+                guard model.query.isEmpty else { return event }
                 let index = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4][Int(event.keyCode)]!
                 guard index < model.top.count, !event.isARepeat, !self.returnPending else { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
@@ -670,8 +672,9 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// As tall as the window it types into (the list scrolls when it is longer), never taller than the screen.
     static func panelSize(beside frame: NSRect?, visible: NSRect?, width: CGFloat = panelWidth) -> NSSize {
         var height = frame?.height ?? panelHeight
-        if let visible { height = min(height, visible.height) }
-        return NSSize(width: max(420, width), height: max(height, 360))
+        var w = max(420, width)
+        if let visible { height = min(height, visible.height); w = min(w, visible.width) }   // a width saved on a bigger screen
+        return NSSize(width: w, height: max(height, 360))
     }
 
     /// The tech dragged the panel to another width: kept for next time.
@@ -687,7 +690,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         if x + size.width > visible.maxX { x = frame.minX - size.width - 6 }
         if x < visible.minX { x = frame.maxX - size.width - 8 }
         var y = frame.maxY - size.height
-        x = min(max(x, visible.minX), visible.maxX - size.width)
+        x = max(min(x, visible.maxX - size.width), visible.minX)   // wider than the screen: its left edge stays on it
         y = min(max(y, visible.minY), visible.maxY - size.height)
         return NSPoint(x: x, y: y)
     }

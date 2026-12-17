@@ -153,32 +153,52 @@ final class RemoteTypingController {
             return
         }
         let hk = GlobalHotKey(keyCode: code, carbonModifiers: cmdKey) { [weak self] in self?.computerPastePressed() }
-        let g = FrontmostAppGate(hotKey: hk, matches: FrontmostAppGate.isScreenConnect)
+        // Only held where it can do its job: the session app itself (not a ScreenConnect web page kept as an app,
+        // where ⌘V must paste), with the permissions typing needs (without them ⌘V would only show an error), and
+        // not while the 1Password search is up (⌘V there pastes into the search box).
+        let g = FrontmostAppGate(hotKey: hk, matches: { [weak self] app in
+            SessionPointer.isSessionApp(app) && Permissions.accessibilityTrusted && Permissions.canPostEvents
+                && self?.searchOpen != true
+        })
         g.enabled = enabled
         pasteGate = g
+    }
+
+    /// The 1Password search panel is up (or has closed): ⌘V is let go of while it is, and claimed again after.
+    private(set) var searchOpen = false
+    func setSearchOpen(_ open: Bool) {
+        searchOpen = open
+        resyncShortcuts()
     }
 
     /// ⌘V in the session window types this Mac's clipboard. ScreenConnect has already passed ⌘ to the remote (the
     /// Windows key there): a Control tap now, while ⌘ is down, makes it no bare Windows-key press, or Start would
     /// open and take the typing. In ScreenConnect's own Chat or Status window ⌘V is an ordinary paste.
     private func computerPastePressed() {
-        guard enabled, computerPaste, let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) else { return }
+        guard enabled, computerPaste, let front = NSWorkspace.shared.frontmostApplication, SessionPointer.isSessionApp(front) else { return }
         let pid = front.processIdentifier
         let v = CGKeyCode(LayoutKeyMap.keyCodeWithCommand(for: "v") ?? CGKeyCode(kVK_ANSI_V))
         let source = CGEventSource(stateID: .privateState)
-        func post(_ key: CGKeyCode, down: Bool, flags: CGEventFlags, type: CGEventType? = nil) {
+        func post(_ key: CGKeyCode, down: Bool, flags: CGEventFlags, type: CGEventType? = nil, to target: pid_t) {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else { return }
             if let type { e.type = type }
             e.flags = flags
-            e.postToPid(pid)
+            e.postToPid(target)
         }
-        if FocusProbe.isChatOrStatus(FocusProbe.capture(pid: pid).title) {
-            post(v, down: true, flags: .maskCommand)
-            post(v, down: false, flags: .maskCommand)
+        // Spotlight, Raycast, Alfred and the like open over the session without becoming the app in front: when one
+        // of them has the keyboard, ⌘V is an ordinary paste into it (sent straight there, past this hot key).
+        if let owner = SessionPointer.keyboardOwner(), owner != pid {
+            post(v, down: true, flags: .maskCommand, to: owner)
+            post(v, down: false, flags: .maskCommand, to: owner)
             return
         }
-        post(CGKeyCode(kVK_Control), down: true, flags: [.maskCommand, .maskControl], type: .flagsChanged)
-        post(CGKeyCode(kVK_Control), down: false, flags: .maskCommand, type: .flagsChanged)
+        if FocusProbe.isChatOrStatus(FocusProbe.capture(pid: pid).title) {
+            post(v, down: true, flags: .maskCommand, to: pid)
+            post(v, down: false, flags: .maskCommand, to: pid)
+            return
+        }
+        post(CGKeyCode(kVK_Control), down: true, flags: [.maskCommand, .maskControl], type: .flagsChanged, to: pid)
+        post(CGKeyCode(kVK_Control), down: false, flags: .maskCommand, type: .flagsChanged, to: pid)
         SpeedyShared.log.notice("computer paste: ⌘V in the session")
         fire(releaseKey: UInt16(v), label: "⌘V")
     }
