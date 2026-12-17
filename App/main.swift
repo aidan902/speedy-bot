@@ -677,15 +677,16 @@ if CommandLine.arguments.contains("--selftest") {
     expect("unrelated machine", PickMemory.choose(from: picks, machine: "XYZ-1")?.id ?? "nil", "nil")
     let lately = OnePassword.ranked(logins, session: "", hosts: [], recent: ["3", "2"])
     expect("recent picks first when nothing else says", lately.items.map(\.id).joined() + " \(lately.matched)", "321 false")
-    let shown = PasswordPicker.origin(beside: NSRect(x: 600, y: 100, width: 1200, height: 800), size: PasswordPicker.panelSize,
-                                      visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
-    expect("panel right of the session", "\(Int(shown.x)) \(Int(shown.y))", "1806 \(900 - Int(PasswordPicker.panelSize.height) - 34)")
-    let atRight = PasswordPicker.origin(beside: NSRect(x: 1400, y: 0, width: 1160, height: 1000), size: PasswordPicker.panelSize,
-                                        visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
-    expect("no room on the right: left of it", "\(Int(atRight.x))", "\(1400 - Int(PasswordPicker.panelSize.width) - 6)")
-    let noRoom = PasswordPicker.origin(beside: NSRect(x: 0, y: 0, width: 2560, height: 1400), size: PasswordPicker.panelSize,
-                                       visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
-    expect("no room either side: just inside", "\(Int(noRoom.x))", "\(2560 - Int(PasswordPicker.panelSize.width) - 8)")
+    let screenArea = NSRect(x: 0, y: 0, width: 3440, height: 1410)
+    let sessionWindow = NSRect(x: 0, y: 264, width: 1924, height: 1146)
+    let panelSize = PasswordPicker.panelSize(beside: sessionWindow, visible: screenArea)
+    expect("panel as tall as the session window", "\(Int(panelSize.width))x\(Int(panelSize.height))", "\(Int(PasswordPicker.panelWidth))x1146")
+    let shown = PasswordPicker.origin(beside: sessionWindow, size: panelSize, visible: screenArea)
+    expect("panel right of the session, level with it", "\(Int(shown.x)) \(Int(shown.y))", "1930 264")
+    let atRight = PasswordPicker.origin(beside: NSRect(x: 2800, y: 0, width: 640, height: 1000), size: panelSize, visible: screenArea)
+    expect("no room on the right: left of it", "\(Int(atRight.x))", "\(2800 - Int(PasswordPicker.panelWidth) - 6)")
+    let noRoom = PasswordPicker.origin(beside: screenArea, size: panelSize, visible: screenArea)
+    expect("no room either side: just inside", "\(Int(noRoom.x))", "\(3440 - Int(PasswordPicker.panelWidth) - 8)")
     let words = OnePassword.ranked([OnePassword.Item(id: "x", title: "accounts.example.com (billing@machinery.example)", username: "", vault: "V", urls: []),
                                     OnePassword.Item(id: "m", title: "Mac Studio", username: "", vault: "V", urls: []),
                                     OnePassword.Item(id: "b", title: "MacBook Pro", username: "", vault: "V", urls: [])],

@@ -428,15 +428,15 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         /// The login chosen in advance (the card says "Suggested" while it is still the one shown).
         @Published var suggested: OnePassword.Item.ID?
 
-        /// How many logins the panel shows.
-        static let rows = 5
+        /// How many of the likeliest are "Suggested" (and typed by 1–5); every other login follows them.
+        static let suggestedRows = 5
 
-        /// The five the panel shows: the likeliest, or the first five a search finds.
-        var top: [OnePassword.Item] { Array(shown.prefix(Self.rows)) }
+        /// The first five shown: the likeliest, or the first five a search finds (1–5 type them).
+        var top: [OnePassword.Item] { Array(shown.prefix(Self.suggestedRows)) }
 
         /// The login Return and the Password key type: the highlighted one, else the first result of a search.
         var chosen: OnePassword.Item? {
-            let list = top
+            let list = shown
             let searched = !query.trimmingCharacters(in: .whitespaces).isEmpty
             return list.first(where: { $0.id == selection }) ?? (searched ? list.first : nil)
         }
@@ -496,7 +496,17 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         // A key press from the keypad is not a click in Speedy Bot, so macOS will not bring Speedy Bot to the front
         // for it. The search box is therefore a panel that takes the keyboard without Speedy Bot coming to the front,
         // and stays up while another app is in front (a plain panel hides itself then: the box opened unseen).
-        let size = Self.panelSize
+        // The screen holding most of the target window (as AppKit decides a window's screen).
+        var screen = NSScreen.main
+        if let frame = over {
+            var most: CGFloat = 0
+            for candidate in NSScreen.screens {
+                let shared = candidate.frame.intersection(frame)
+                let area: CGFloat = shared.isNull ? 0 : shared.width * shared.height
+                if area > most { most = area; screen = candidate }
+            }
+        }
+        let size = Self.panelSize(beside: over, visible: screen?.visibleFrame)
         let panel = KeyPanel(contentRect: NSRect(origin: .zero, size: size),
                              styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "1Password"
@@ -513,17 +523,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         let hosting = FirstClickHostingView(rootView: view)
         hosting.sizingOptions = []   // the panel keeps its own size; the view does not stretch it to the screen
         panel.contentView = hosting
-        panel.setContentSize(Self.panelSize)
-        // The screen holding most of the target window (as AppKit decides a window's screen).
-        var screen = NSScreen.main
-        if let frame = over {
-            var most: CGFloat = 0
-            for candidate in NSScreen.screens {
-                let shared = candidate.frame.intersection(frame)
-                let area: CGFloat = shared.isNull ? 0 : shared.width * shared.height
-                if area > most { most = area; screen = candidate }
-            }
-        }
+        panel.setContentSize(size)
         if let frame = over, let screen {
             panel.setFrameOrigin(Self.origin(beside: frame, size: size, visible: screen.visibleFrame))
         } else {
@@ -551,7 +551,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { model.top.indices.contains(index) ? model.top[index] : nil }
                 return nil
             case 125, 126:                       // down, up
-                let list = model.top
+                let list = model.shown
                 guard !list.isEmpty else { return nil }
                 let i = list.firstIndex { $0.id == model.selection } ?? -1
                 let next = event.keyCode == 125 ? min(i + 1, list.count - 1) : max(i - 1, 0)
@@ -640,7 +640,11 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                        OnePassword.Item(id: "c", title: "UniFi Controller", username: "admin", vault: "Network", urls: []),
                        OnePassword.Item(id: "d", title: "Microsoft 365 Admin", username: "admin@example.com", vault: "Clients", urls: []),
                        OnePassword.Item(id: "e", title: "Lobby Router", username: "admin", vault: "Network", urls: []),
-                       OnePassword.Item(id: "f", title: "Spare", username: "x", vault: "V", urls: [])]
+                       OnePassword.Item(id: "f", title: "Front Desk PC", username: "frontdesk", vault: "Clients", urls: []),
+                       OnePassword.Item(id: "g", title: "Gym Projector", username: "admin", vault: "AV", urls: []),
+                       OnePassword.Item(id: "h", title: "Library Printer", username: "admin", vault: "Network", urls: []),
+                       OnePassword.Item(id: "i", title: "Sanctuary Mixer", username: "operator", vault: "AV", urls: []),
+                       OnePassword.Item(id: "j", title: "Vendor Portal", username: "tech@example.com", vault: "Clients", urls: [])]
         model.selection = "a"
         model.suggested = "a"
         model.status = nil
@@ -650,16 +654,24 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         return panel?.windowNumber ?? 0
     }
 
-    /// The panel's size: a search bar, a note or two and five rows.
-    static let panelSize = NSSize(width: 360, height: 420)
+    /// The panel's width, and its height when there is no window to match.
+    static let panelWidth: CGFloat = 760
+    static let panelHeight: CGFloat = 640
 
-    /// Where the panel goes: against the right side of the window it types into, its top level with the window's
-    /// content; with no room there, against its left side; with room on neither (full screen), just inside it.
+    /// As tall as the window it types into (the list scrolls when it is longer), never taller than the screen.
+    static func panelSize(beside frame: NSRect?, visible: NSRect?) -> NSSize {
+        var height = frame?.height ?? panelHeight
+        if let visible { height = min(height, visible.height) }
+        return NSSize(width: panelWidth, height: max(height, 360))
+    }
+
+    /// Where the panel goes: against the right side of the window it types into, level with its top; with no room
+    /// there, against its left side; with room on neither (full screen), just inside it.
     static func origin(beside frame: NSRect, size: NSSize, visible: NSRect) -> NSPoint {
         var x = frame.maxX + 6
         if x + size.width > visible.maxX { x = frame.minX - size.width - 6 }
         if x < visible.minX { x = frame.maxX - size.width - 8 }
-        var y = frame.maxY - size.height - 34   // below the window's own title bar
+        var y = frame.maxY - size.height
         x = min(max(x, visible.minX), visible.maxX - size.width)
         y = min(max(y, visible.minY), visible.maxY - size.height)
         return NSPoint(x: x, y: y)
@@ -737,81 +749,95 @@ private struct PasswordPickerView: View {
     @FocusState private var searchFocused: Bool
     @State private var hovered: OnePassword.Item.ID?
 
-    /// "LAB-MAC-STUDIO" out of the session's title; a page's own place as it is.
+    /// "LAB-ROOM12" out of the session's title; a page's own place as it is.
     private var placeName: String {
         PickMemory.machine(fromTitle: model.place).map { $0 == model.place.uppercased() ? model.place : $0 } ?? model.place
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             // The search bar, as 1Password draws it.
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 16)).foregroundStyle(.secondary)
                     TextField("Search in 1Password", text: $model.query)
-                        .textFieldStyle(.plain)
+                        .textFieldStyle(.plain).font(.system(size: 17))
                         .focused($searchFocused)
                         .onChange(of: model.query) { _ in
                             // Typing a search highlights its first result; clearing it highlights nothing.
-                            model.selection = model.query.trimmingCharacters(in: .whitespaces).isEmpty ? nil : model.top.first?.id
+                            model.selection = model.query.trimmingCharacters(in: .whitespaces).isEmpty ? nil : model.shown.first?.id
                         }
                 }
-                .padding(.horizontal, 9).frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(searchFocused ? 0.25 : 0.12), lineWidth: 1))
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).help("Close (Esc)")
+                .padding(.horizontal, 12).frame(height: 40)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.07)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(searchFocused ? 0.28 : 0.12), lineWidth: 1))
+                Button(action: close) {
+                    Text("Close").font(.system(size: 14, weight: .medium)).padding(.horizontal, 12).frame(height: 34)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain).help("Close (Esc)")
             }
             if !model.hasKeyboard {
                 Button(action: takeKeyboard) {
                     Label("Keys are going to the session. Click here to search", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
             }
             if model.status == nil, let windows = model.windowsNote {
                 // A boxed note, like 1Password's own suggestions.
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "lock.desktopcomputer").foregroundStyle(Color.accentColor)
-                    Text(windows).font(.caption).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "lock.desktopcomputer").font(.system(size: 18)).foregroundStyle(Color.accentColor)
+                    Text(windows).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.08)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.45), lineWidth: 1))
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.45), lineWidth: 1))
+            }
+            if model.status == nil, let note = model.note, model.query.isEmpty {
+                Label(note, systemImage: note.hasPrefix("Matched") || note.hasPrefix("Used") ? "checkmark.circle.fill" : "info.circle")
+                    .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(note.hasPrefix("Matched") || note.hasPrefix("Used") ? Color.green : Color.secondary)
             }
             if let status = model.status {
-                VStack(spacing: 8) {
-                    Image(systemName: "key.fill").font(.title2).foregroundStyle(.secondary)
-                    Text(status).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                VStack(spacing: 10) {
+                    Image(systemName: "key.fill").font(.system(size: 28)).foregroundStyle(.secondary)
+                    Text(status).font(.system(size: 16)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.top.isEmpty {
-                Text("Nothing in 1Password matches").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.shown.isEmpty {
+                Text("Nothing in 1Password matches").font(.system(size: 16)).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.query.isEmpty ? "SUGGESTED FOR \(placeName.uppercased())" : "RESULTS")
-                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    if let note = model.note, model.query.isEmpty {
-                        Label(note, systemImage: note.hasPrefix("Matched") || note.hasPrefix("Used") ? "checkmark.circle.fill" : "info.circle")
-                            .font(.system(size: 10)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                            .foregroundStyle(note.hasPrefix("Matched") || note.hasPrefix("Used") ? Color.green : Color.secondary)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(model.shown.enumerated()), id: \.element.id) { index, item in
+                                if index == 0 {
+                                    header(model.query.isEmpty ? "SUGGESTED FOR \(placeName.uppercased())" : "\(model.shown.count) FOUND")
+                                } else if index == PasswordPicker.Model.suggestedRows, model.query.isEmpty {
+                                    header("ALL LOGINS").padding(.top, 10)
+                                }
+                                row(item, number: index < PasswordPicker.Model.suggestedRows ? index + 1 : nil).id(item.id)
+                            }
+                        }
+                        .padding(.trailing, 4)
                     }
+                    .onChange(of: model.selection) { id in if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } } }
                 }
-                VStack(spacing: 2) {
-                    ForEach(Array(model.top.enumerated()), id: \.element.id) { index, item in
-                        row(item, number: index + 1)
-                    }
-                }
-                Spacer(minLength: 0)
             }
-            Text("Click a login to type it  ·  1–5  ·  ⌥ adds the username  ·  Esc")
-                .font(.system(size: 10)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ⌥ adds the username.  Esc closes.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.ultraThickMaterial)
         .ignoresSafeArea()   // no empty strip where the hidden title bar is
         .onAppear { searchFocused = true }
+    }
+
+    private func header(_ text: String) -> some View {
+        Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .padding(.leading, 4).padding(.bottom, 2)
     }
 
     /// A tile with the login's first letter, in a colour of its own (no web icons: nothing is fetched).
@@ -820,36 +846,33 @@ private struct PasswordPickerView: View {
         let letter = source.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "•"
         let palette: [Color] = [.blue, .indigo, .purple, .pink, .orange, .teal, .green, .red, .cyan, .brown]
         let colour = palette[abs(source.lowercased().unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }) % palette.count]
-        return Text(letter).font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(RoundedRectangle(cornerRadius: 7).fill(colour.gradient))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(selected ? 0.6 : 0), lineWidth: 1))
+        return Text(letter).font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .background(RoundedRectangle(cornerRadius: 9).fill(colour.gradient))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(selected ? 0.6 : 0), lineWidth: 1))
     }
 
-    private func row(_ item: OnePassword.Item, number: Int) -> some View {
+    private func row(_ item: OnePassword.Item, number: Int?) -> some View {
         let selected = item.id == model.selection
-        let showActions = selected || hovered == item.id
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
+            Text(number.map(String.init) ?? "").font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).frame(width: 14)
             tile(item, selected: selected)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                     .foregroundStyle(selected ? Color.white : Color.primary)
-                Text(item.username.isEmpty ? item.vault : item.username).font(.system(size: 11)).lineLimit(1)
+                Text(item.username.isEmpty ? item.vault : item.username).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
             }
-            Spacer(minLength: 4)
-            if showActions {
-                HStack(spacing: 2) {
-                    action("person.badge.key.fill", "Type the username, Tab, then the password", selected) { pick(item, .userAndPassword) }
-                    action("key.fill", "Type the password", selected) { pick(item, .passwordOnly) }
-                    action("person.fill", "Type the username", selected) { pick(item, .userOnly) }
-                }
-            } else {
-                Text("\(number)").font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.tertiary)
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                action("Username + Password", "Type the username, Tab, then the password", selected) { pick(item, .userAndPassword) }
+                action("Password", "Type the password", selected) { pick(item, .passwordOnly) }
+                action("Username", "Type the username", selected) { pick(item, .userOnly) }
             }
         }
-        .padding(.horizontal, 8).frame(height: 46)
-        .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Color.accentColor : (hovered == item.id ? Color.primary.opacity(0.07) : .clear)))
+        .padding(.horizontal, 10).frame(height: 60)
+        .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Color.accentColor : (hovered == item.id ? Color.primary.opacity(0.07) : .clear)))
         .contentShape(Rectangle())
         .onHover { inside in hovered = inside ? item.id : (hovered == item.id ? nil : hovered) }
         // The row itself types it the suggested way (on a Windows sign-in: user, Tab, password, Enter).
@@ -857,11 +880,12 @@ private struct PasswordPickerView: View {
         .help("Click to type it" + (model.windowsNote == nil ? " (the password)" : " the way the Windows screen asks"))
     }
 
-    private func action(_ symbol: String, _ help: String, _ onBlue: Bool, run: @escaping () -> Void) -> some View {
+    private func action(_ title: String, _ help: String, _ onBlue: Bool, run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .medium)).frame(width: 26, height: 24)
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+                .padding(.horizontal, 10).frame(height: 30)
                 .foregroundStyle(onBlue ? Color.white : Color.primary)
-                .background(RoundedRectangle(cornerRadius: 6).fill(onBlue ? Color.white.opacity(0.2) : Color.primary.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(onBlue ? Color.white.opacity(0.22) : Color.primary.opacity(0.09)))
         }
         .buttonStyle(.plain)
         .help(help)
