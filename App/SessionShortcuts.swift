@@ -469,11 +469,9 @@ final class SessionShortcutsController {
         sync()
     }
 
-    /// The taps were told which keys are Quit and Hide when they were made. If those keys have moved, the taps are
-    /// made anew: held back on the wrong key, ⌘Q in the remote's app switcher would quit the session app here.
+    /// The taps were told which keys are Quit and Hide when they were made. If those keys have moved, `sync` makes
+    /// the taps anew: held back on the wrong key, ⌘Q in the remote's app switcher would quit the session app here.
     private func layoutMayHaveChanged() {
-        guard tap != nil, Self.guardedKeys() != guarded else { return }
-        remove()
         sync()
     }
 
@@ -524,6 +522,9 @@ final class SessionShortcutsController {
             return
         }
         if tap != nil, client != front.processIdentifier { remove() }
+        // Quit and Hide may have moved with a change of keyboard layout. macOS can hold the layout's notice back
+        // while Speedy Bot is not the active app, so this is looked at here as well.
+        if tap != nil, Self.guardedKeys() != guarded { remove() }
         if tap == nil {
             guard !refused, !gaveUp else { show(nil); return }
             made += 1
