@@ -84,7 +84,7 @@ jobs:
           out="$RUNNER_TEMP/check"
           status=0
           "$out/measure" driver 2>&1 | tee "$out/measure.txt" || status=$?
-          grep '^NOTICE ' "$out/measure.txt" | head -10 | while IFS= read -r line; do
+          grep '^NOTICE ' "$out/measure.txt" | head -20 | while IFS= read -r line; do
             rest="${line#NOTICE }"
             echo "::notice title=${rest%% :: *}::${rest#* :: }"
           done

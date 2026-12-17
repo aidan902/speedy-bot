@@ -74,6 +74,7 @@ func runReceiver(logPath: String) {
     let window = NSWindow(contentRect: NSRect(x: 300, y: 300, width: 700, height: 500),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     window.title = "session shortcuts check"
+    window.collectionBehavior = [.fullScreenPrimary]
     let view = KeyView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
     view.recorder = recorder
     window.contentView = view
@@ -83,11 +84,20 @@ func runReceiver(logPath: String) {
     tokens.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in recorder.note("state app inactive") })
     tokens.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in recorder.note("state window key") })
     tokens.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { _ in recorder.note("state window not key") })
+    tokens.append(center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in recorder.note("state full screen entered") })
+    tokens.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { _ in recorder.note("state full screen left") })
     let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
         recorder.note("app " + describe(event))
         return event
     }
-    // SIGUSR1: come to the front again. SIGUSR2: Secure Input on, then off.
+    // SIGUSR1: come to the front again. SIGUSR2: Secure Input on, then off. SIGWINCH: into full screen, and out.
+    signal(SIGWINCH, SIG_IGN)
+    let full = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: .main)
+    full.setEventHandler {
+        recorder.note("state full screen asked")
+        window.toggleFullScreen(nil)
+    }
+    full.resume()
     signal(SIGUSR1, SIG_IGN)
     let again = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
     again.setEventHandler {
@@ -108,7 +118,7 @@ func runReceiver(logPath: String) {
     window.makeFirstResponder(view)
     app.activate(ignoringOtherApps: true)
     recorder.note("ready pid=\(getpid())")
-    withExtendedLifetime((tokens, monitor, again, secure)) { app.run() }
+    withExtendedLifetime((tokens, monitor, again, secure, full)) { app.run() }
 }
 
 // MARK: - Driver: tools
@@ -211,6 +221,30 @@ func accessibilityFocus() -> (app: String, element: String) {
     return (owner(kAXFocusedApplicationAttribute as String), owner(kAXFocusedUIElementAttribute as String))
 }
 
+/// The same question a few times over, with how long each answer took, and what one app says about itself.
+func accessibilityFocusPatiently(app pid: pid_t) -> String {
+    var tries: [String] = []
+    for _ in 0..<3 {
+        let start = nowNanos()
+        let focus = accessibilityFocus()
+        tries.append("\(focus.app) in \((nowNanos() - start) / 1_000_000)ms")
+        if !focus.app.hasPrefix("none") { break }
+        pause(0.4)
+    }
+    let element = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(element, 0.5)
+    var value: AnyObject?
+    let start = nowNanos()
+    let err = AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &value)
+    var title = "error \(err.rawValue)"
+    if err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
+        var name: AnyObject?
+        AXUIElementCopyAttributeValue(value as! AXUIElement, kAXTitleAttribute as CFString, &name)
+        title = "\"\(name as? String ?? "?")\""
+    }
+    return "system-wide: \(tries.joined(separator: ", ")); asked of the app itself, its focused window: \(title) in \((nowNanos() - start) / 1_000_000)ms"
+}
+
 /// Every event tap on this Mac, as Quartz lists them.
 func tapList() -> [String] {
     var count: UInt32 = 0
@@ -272,6 +306,7 @@ final class ProbeTap {
     let label: String
     fileprivate let handler: Handler
     fileprivate var switchedOffBySystem = 0
+    fileprivate var timeouts = 0
     private var port: CFMachPort?
     private var loop: CFRunLoop?
     private let ready = DispatchSemaphore(value: 0)
@@ -300,6 +335,8 @@ final class ProbeTap {
     func enable(_ on: Bool) { if let port { CGEvent.tapEnable(tap: port, enable: on) } }
     var isEnabled: Bool { port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
     var timesSwitchedOffBySystem: Int { switchedOffBySystem }
+    /// "3 (0 of them for answering too slowly)"
+    var switchOffs: String { "\(switchedOffBySystem) (\(timeouts) of them for answering too slowly)" }
 
     func stop() {
         guard let port else { return }
@@ -318,6 +355,7 @@ private func probeTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     let tap = Unmanaged<ProbeTap>.fromOpaque(userInfo).takeUnretainedValue()
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
         tap.switchedOffBySystem += 1
+        if type == .tapDisabledByTimeout { tap.timeouts += 1 }
         return Unmanaged.passUnretained(event)
     }
     return tap.handler(type, event) ? nil : Unmanaged.passUnretained(event)
@@ -424,7 +462,10 @@ struct Seen {
     var tapNotes: [String] = []
 
     var dock: Bool { newHeld.contains { $0.hasPrefix("Dock ") } }
-    var spotlight: Bool { (newHeld + newAfter).contains { $0.hasPrefix("Spotlight ") } }
+    /// What appeared that is neither the app switcher nor an ordinary window: Spotlight, under whatever name.
+    var panels: [String] { Array(Set(newHeld + newAfter)).filter { !$0.hasPrefix("Dock ") && !$0.contains(" layer=0 ") }.sorted() }
+    var spotlight: Bool { !panels.isEmpty }
+    var panelOwners: Set<String> { Set(panels.compactMap { $0.components(separatedBy: " layer=").first }) }
     func thisMacActed(_ key: CGKeyCode) -> Bool { key == spaceKey ? spotlight : (dock || switchedAway) }
     func got(_ kind: String, _ key: CGKeyCode) -> Bool { log.contains { $0.contains(" app \(kind) key=\(key) ") && $0.contains("handed-over=yes") } }
     func viewGot(_ kind: String, _ key: CGKeyCode) -> Bool { log.contains { $0.contains(" view \(kind) key=\(key) ") && $0.contains("handed-over=yes") } }
@@ -483,12 +524,34 @@ func chord(_ title: String, notes: Notes? = nil, keys: () -> Void, open: ((Seen)
     if seen.log.isEmpty { print("    (nothing)") }
     open?(seen)
     // Put the screen back: close Spotlight if it opened.
-    if seen.spotlight {
-        Keyboard.tap(escapeKey, flags: [])
-        Keyboard.tap(escapeKey, flags: [])
+    if seen.spotlight { closePanels(of: seen.panelOwners) }
+    return seen
+}
+
+/// The panels of these owners that are on screen (menu-bar items are left out by their height).
+func panels(of owners: Set<String>) -> [Win] {
+    windows().filter { owners.contains($0.owner) && $0.layer > 0 && $0.alpha > 0.01 && $0.bounds.height > 40 }
+}
+
+func click(at point: CGPoint) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        pause(0.08)
+    }
+}
+
+/// Closes Spotlight (Escape, then a click in the receiver's window if it is still there).
+func closePanels(of owners: Set<String>) {
+    Keyboard.tap(escapeKey, flags: [])
+    Keyboard.tap(escapeKey, flags: [])
+    pause(0.6)
+    if !panels(of: owners).isEmpty, let centre = Run.receiver.windowCentre() {
+        click(at: centre)
         pause(0.6)
     }
-    return seen
+    let left = panels(of: owners)
+    if !left.isEmpty { print("  (still on screen: \(left.map(\.text).joined(separator: "; ")))") }
 }
 
 func commandThen(_ key: CGKeyCode, afterMicroseconds delay: useconds_t = 60_000) {
@@ -533,6 +596,8 @@ func runDriver() {
     for t in taps { print("  " + t) }
     let focus0 = accessibilityFocus()
     print("  accessibility: focused application = \(focus0.app); focused element belongs to \(focus0.element)")
+    let patient = accessibilityFocusPatiently(app: receiver.pid)
+    print("  accessibility, asked again: \(patient)")
     Keyboard.post(commandKey, down: true, flags: .maskCommand)
     pause(0.1)
     let hidHeld = CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
@@ -541,6 +606,7 @@ func runDriver() {
     Keyboard.post(commandKey, down: false, flags: [])
     pause(0.2)
     Report.notice("environment", "macOS \(ProcessInfo.processInfo.operatingSystemVersionString); trusted=\(AXIsProcessTrusted()) post=\(CGPreflightPostEventAccess()) listen=\(CGPreflightListenEventAccess()); receiver in front=\(frontApp().pid == receiver.pid); AX focused app=\(focus0.app), element of \(focus0.element); a posted Command shows as held: hardware flags=\(hidHeld) hardware key=\(keyHeld) session flags=\(sessionHeld); taps of others=\(taps.count)")
+    Report.notice("accessibility focus", patient)
     Report.notice("windows above the ordinary ones", floating.prefix(14).map { "\($0.owner) L\($0.layer) \(Int($0.bounds.width))x\(Int($0.bounds.height))@\(Int($0.bounds.minX)),\(Int($0.bounds.minY)) a=\(String(format: "%.1f", $0.alpha))" }.joined(separator: "; ") + " | display \(Int(display.width))x\(Int(display.height))")
 
     // --- Without any tap: does this Mac act on the shortcuts at all here? (Otherwise nothing below proves anything.)
@@ -548,21 +614,10 @@ func runDriver() {
     var spotlightFacts = "not open"
     let spaceControl = chord("⌘Space, no tap", keys: { commandThen(spaceKey) }, open: { seen in
         guard seen.spotlight else { return }
-        let list = windows()
-        let panels = list.filter { $0.owner == "Spotlight" && $0.alpha > 0.01 }
-        for w in panels { print("  Spotlight window: " + w.text) }
-        let focus = accessibilityFocus()
-        let front = frontApp()
-        var hits = ""
-        if let big = panels.max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }) {
-            let onPanel = CGPoint(x: big.bounds.midX, y: big.bounds.minY + min(30, big.bounds.height / 2))
-            hits += " click-at-panel -> \(describeWindow(windowHit(at: onPanel), in: list));"
-        }
-        if let w = list.first(where: { $0.pid == Run.receiver.pid && $0.layer == 0 }) {
-            let corner = CGPoint(x: w.bounds.minX + 20, y: w.bounds.maxY - 20)
-            hits += " click-at-receiver-corner -> \(describeWindow(windowHit(at: corner), in: list))"
-        }
-        spotlightFacts = "app in front=\(front.name); AX focused app=\(focus.app), element of \(focus.element); Spotlight windows: \(panels.map { "L\($0.layer) \(Int($0.bounds.width))x\(Int($0.bounds.height))@\(Int($0.bounds.minX)),\(Int($0.bounds.minY))" }.joined(separator: ", "));\(hits)"
+        let open = panels(of: seen.panelOwners)
+        for w in open { print("  panel: " + w.text) }
+        let focus = accessibilityFocusPatiently(app: Run.receiver.pid)
+        spotlightFacts = "app in front=\(frontApp().name); panels: \(open.map { "\($0.owner) L\($0.layer) \(Int($0.bounds.width))x\(Int($0.bounds.height))@\(Int($0.bounds.minX)),\(Int($0.bounds.minY))" }.joined(separator: ", ")); accessibility \(focus)"
         print("  with Spotlight open: \(spotlightFacts)")
     })
     Report.notice("no tap (control)", "⌘Tab: switcher window=\(tabControl.dock) app switched=\(tabControl.switchedAway) [\(tabControl.fronts)] new: \(tabControl.newHeld.joined(separator: ", ")) | ⌘Space: Spotlight=\(spaceControl.spotlight) new: \((spaceControl.newHeld + spaceControl.newAfter).joined(separator: ", ")) | receiver saw ⌘Tab itself=\(tabControl.ordinary("keyDown", tabKey)) ⌘Space itself=\(spaceControl.ordinary("keyDown", spaceKey))")
@@ -580,9 +635,9 @@ func runDriver() {
         if location == .cgSessionEventTap { for t in tapList() { print("  " + t) } }
         let viaTab = chord("⌘Tab, active tap at \(locationName(location)), handed to the receiver's process", notes: notes, keys: { commandThen(tabKey) })
         let viaSpace = chord("⌘Space, active tap at \(locationName(location)), handed to the receiver's process", notes: notes, keys: { commandThen(spaceKey) })
-        let offs = tap.timesSwitchedOffBySystem
+        let offs = tap.switchOffs
         tap.stop()
-        Report.notice("active tap at \(locationName(location))", "⌘Tab: \(viaTab.summary(tabKey)) | ⌘Space: \(viaSpace.summary(spaceKey)) | switched off by macOS \(offs)x")
+        Report.notice("active tap at \(locationName(location))", "⌘Tab: \(viaTab.summary(tabKey)) | ⌘Space: \(viaSpace.summary(spaceKey)) | told it was switched off \(offs); this check switched it off once itself, when it made it")
     }
 
     // --- The same, but the key is put back in after the system's own shortcut handling instead.
@@ -646,9 +701,9 @@ func runDriver() {
             let plain = notes.take().filter { $0.contains("key tap saw") }
             results.append("plain key seen by key tap=\(!plain.isEmpty)")
             results.append("key tap on afterwards=\(keys.isEnabled)")
-            let offs = keys.timesSwitchedOffBySystem + watcher.timesSwitchedOffBySystem
+            let offs = "key tap \(keys.switchOffs), watcher \(watcher.switchOffs)"
             keys.stop(); watcher.stop()
-            Report.notice(title, results.joined(separator: " ") + " | switched off by macOS \(offs)x")
+            Report.notice(title, results.joined(separator: " ") + " | told it was switched off: \(offs); this check switched the key tap off \(delays.count + 2) times itself and the watcher once")
         }
     }
 
@@ -679,20 +734,29 @@ func runDriver() {
         Report.notice("Secure Input", lines.joined(separator: " | "))
     }
 
-    // --- Which window a click would go to, asked on the main thread and (last, in case it cannot be) on another.
+    // --- Which window a click would go to. Asked first as this program is (it never set itself up as an app),
+    //     then as an app, the way Speedy Bot would ask.
+    func hits(_ points: [(String, CGPoint)]) -> String {
+        let list = windows()
+        return points.map { label, point in
+            let number = windowHit(at: point)
+            print("  \(label) at \(Int(point.x)),\(Int(point.y)): \(describeWindow(number, in: list))")
+            return "\(label)=\(list.first { $0.number == number }.map { "\($0.owner) L\($0.layer)" } ?? (number == 0 ? "none" : "#\(number)"))"
+        }.joined(separator: "; ")
+    }
     do {
         print("\n=== Which window is under a point")
         _ = receiver.bringToFront()
-        let list = windows()
         var points: [(String, CGPoint)] = [("menu bar", CGPoint(x: 200, y: 8)), ("bottom middle", CGPoint(x: display.midX, y: display.maxY - 12)),
                                            ("top right", CGPoint(x: display.maxX - 60, y: 120))]
         if let centre = receiver.windowCentre() { points.insert(("receiver", centre), at: 0) }
-        var lines: [String] = []
-        for (label, point) in points {
-            let main = windowHit(at: point)
-            print("  \(label) at \(Int(point.x)),\(Int(point.y)): \(describeWindow(main, in: list))")
-            lines.append("\(label)=\(list.first { $0.number == main }.map { "\($0.owner) L\($0.layer)" } ?? "none")")
-        }
+        print("  not set up as an app:")
+        let plain = hits(points)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        pause(0.5)
+        print("  set up as an app:")
+        let asApp = hits(points)
         var same = "not asked"
         if let centre = receiver.windowCentre() {
             let main = windowHit(at: centre)
@@ -700,7 +764,62 @@ func runDriver() {
             if let other = windowHitOffMainThread(at: centre) { same = other == main ? "same answer" : "different answer (\(other) vs \(main))" } else { same = "no answer" }
             print("  from another thread: \(same)")
         }
-        Report.notice("window under a point", lines.joined(separator: "; ") + " | from another thread: \(same)")
+        Report.notice("window under a point", "as an app: \(asApp) | not as an app: \(plain) | from another thread: \(same) | receiver in front afterwards=\(frontApp().pid == receiver.pid)")
+    }
+
+    // --- The same question with this Mac's Spotlight open.
+    do {
+        var facts = "did not open"
+        _ = chord("⌘Space, no tap, to ask what is under the pointer", keys: { commandThen(spaceKey) }, open: { seen in
+            guard seen.spotlight, let big = panels(of: seen.panelOwners).max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }) else { return }
+            var points: [(String, CGPoint)] = [("on the panel", CGPoint(x: big.bounds.midX, y: big.bounds.minY + min(30, big.bounds.height / 2)))]
+            if let w = windows().first(where: { $0.pid == Run.receiver.pid && $0.layer == 0 }) {
+                points.append(("receiver's corner", CGPoint(x: w.bounds.minX + 20, y: w.bounds.maxY - 20)))
+            }
+            facts = hits(points)
+        })
+        Report.notice("window under a point with Spotlight open", facts)
+    }
+
+    // --- A session in full screen: what is on screen then, and what shows up when the pointer goes to the top?
+    do {
+        print("\n=== The receiver in full screen")
+        _ = receiver.bringToFront()
+        func listing(_ title: String) -> [Win] {
+            let list = windows()
+            print("  \(title):")
+            for w in list.prefix(40) { print("    " + w.text) }
+            return list
+        }
+        func brief(_ list: [Win]) -> String {
+            list.filter { $0.alpha > 0.01 && $0.layer >= 0 }.prefix(12).map { "\($0.owner == "measure" ? "RECEIVER" : $0.owner) L\($0.layer) \(Int($0.bounds.width))x\(Int($0.bounds.height))@\(Int($0.bounds.minX)),\(Int($0.bounds.minY))" }.joined(separator: "; ")
+        }
+        let mark = receiver.lines().count
+        kill(receiver.pid, SIGWINCH)
+        pause(4)
+        let entered = receiver.lines().dropFirst(mark).contains { $0.contains("full screen entered") }
+        // Park the pointer in the middle first, so the menu bar is hidden.
+        let middle = CGPoint(x: display.midX, y: display.midY)
+        CGWarpMouseCursorPosition(middle)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: middle, mouseButton: .left)?.post(tap: .cghidEventTap)
+        pause(1.5)
+        let inside = listing("in full screen, pointer in the middle")
+        let insideHits = hits([("middle", middle), ("top edge", CGPoint(x: display.midX, y: 3))])
+        for step in 0..<6 {
+            let p = CGPoint(x: display.midX + CGFloat(step), y: 0)
+            CGWarpMouseCursorPosition(p)
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+            pause(0.25)
+        }
+        pause(1.5)
+        let atTop = listing("in full screen, pointer at the top edge")
+        let topHits = hits([("top edge", CGPoint(x: display.midX, y: 3)), ("middle", middle)])
+        Report.notice("full screen", "entered=\(entered) app in front=\(frontApp().name) | pointer in the middle: \(brief(inside)) | under the pointer: \(insideHits)")
+        Report.notice("full screen with the pointer at the top", "\(brief(atTop)) | under the pointer: \(topHits)")
+        CGWarpMouseCursorPosition(middle)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: middle, mouseButton: .left)?.post(tap: .cghidEventTap)
+        kill(receiver.pid, SIGWINCH)
+        pause(3)
     }
 
     receiver.stop()
@@ -709,8 +828,8 @@ func runDriver() {
 }
 
 // A check that hangs must not hold the machine.
-DispatchQueue.global().asyncAfter(deadline: .now() + 420) {
-    print("gave up after seven minutes")
+DispatchQueue.global().asyncAfter(deadline: .now() + 540) {
+    print("gave up after nine minutes")
     for (title, text) in Report.notices { print("NOTICE \(title) :: \(text)") }
     exit(3)
 }
