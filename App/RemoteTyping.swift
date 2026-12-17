@@ -57,6 +57,9 @@ struct FocusProbe: @unchecked Sendable {
 final class RemoteTypingController {
     private unowned let state: AppState
     private var gate: FrontmostAppGate?
+    /// Computer paste: ⌘V, claimed only while a ScreenConnect session app is in front and the choice is on.
+    private var pasteGate: FrontmostAppGate?
+    private var computerPaste = false
     /// ⌃Space (or the tech's own): the keypad's Password key from the keyboard, claimed only while a session is in front.
     private var passwordGate: FrontmostAppGate?
     private var passwordSpec: HotKeySpec?
@@ -91,9 +94,11 @@ final class RemoteTypingController {
             if gate == nil { build() }
             gate?.enabled = true
             passwordGate?.enabled = true
+            pasteGate?.enabled = true
         } else {
             gate?.enabled = false
             passwordGate?.enabled = false
+            pasteGate?.enabled = false
             if !(localRun && passwordEnabled) { cancelled.set(true) }
             pendingConfirm = nil
         }
@@ -123,9 +128,59 @@ final class RemoteTypingController {
         // The V key moves when the tech switches keyboard layout; move the shortcut with it.
         observers.append(DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.registerHotKey(); self?.registerPasswordHotKey() }
+            MainActor.assumeIsolated { self?.registerHotKey(); self?.registerPasswordHotKey(); self?.registerPasteHotKey() }
         })
         registerPasswordHotKey()
+        registerPasteHotKey()
+    }
+
+    func setComputerPaste(_ on: Bool) {
+        guard on != computerPaste else { return }
+        computerPaste = on
+        if gate == nil, on { build() }
+        registerPasteHotKey()
+    }
+
+    /// (Re)creates ⌘V for Computer paste, on the key that means V with ⌘ on this layout; none while it is off.
+    private func registerPasteHotKey() {
+        pasteGate?.stop()
+        pasteGate = nil
+        guard computerPaste else { return }
+        let code = Int(LayoutKeyMap.keyCodeWithCommand(for: "v") ?? CGKeyCode(kVK_ANSI_V))
+        let spec = HotKeySpec(keyCode: code, carbonModifiers: cmdKey)
+        if let job = state.owner(of: spec, except: .typing) {
+            SpeedyShared.log.notice("computer paste: ⌘V not claimed, it is the shortcut for \(job, privacy: .public)")
+            return
+        }
+        let hk = GlobalHotKey(keyCode: code, carbonModifiers: cmdKey) { [weak self] in self?.computerPastePressed() }
+        let g = FrontmostAppGate(hotKey: hk, matches: FrontmostAppGate.isScreenConnect)
+        g.enabled = enabled
+        pasteGate = g
+    }
+
+    /// ⌘V in the session window types this Mac's clipboard. ScreenConnect has already passed ⌘ to the remote (the
+    /// Windows key there): a Control tap now, while ⌘ is down, makes it no bare Windows-key press, or Start would
+    /// open and take the typing. In ScreenConnect's own Chat or Status window ⌘V is an ordinary paste.
+    private func computerPastePressed() {
+        guard enabled, computerPaste, let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) else { return }
+        let pid = front.processIdentifier
+        let v = CGKeyCode(LayoutKeyMap.keyCodeWithCommand(for: "v") ?? CGKeyCode(kVK_ANSI_V))
+        let source = CGEventSource(stateID: .privateState)
+        func post(_ key: CGKeyCode, down: Bool, flags: CGEventFlags, type: CGEventType? = nil) {
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else { return }
+            if let type { e.type = type }
+            e.flags = flags
+            e.postToPid(pid)
+        }
+        if FocusProbe.isChatOrStatus(FocusProbe.capture(pid: pid).title) {
+            post(v, down: true, flags: .maskCommand)
+            post(v, down: false, flags: .maskCommand)
+            return
+        }
+        post(CGKeyCode(kVK_Control), down: true, flags: [.maskCommand, .maskControl], type: .flagsChanged)
+        post(CGKeyCode(kVK_Control), down: false, flags: .maskCommand, type: .flagsChanged)
+        SpeedyShared.log.notice("computer paste: ⌘V in the session")
+        fire(releaseKey: UInt16(v), label: "⌘V")
     }
 
     /// (Re)creates the Password shortcut: the tech's own, or ⌃Space. Not claimed
@@ -155,6 +210,7 @@ final class RemoteTypingController {
     func resyncShortcuts() {
         gate?.sync()
         passwordGate?.sync()
+        pasteGate?.sync()
     }
 
     private func passwordFromShortcut() {

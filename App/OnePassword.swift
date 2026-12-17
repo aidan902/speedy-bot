@@ -418,8 +418,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         @Published var note: String?
         /// What one press does on the Windows screen showing in the session (sign-in, admin prompt, lock screen).
         @Published var windowsNote: String?
-        /// The three buttons, left to right (right-click one to move it; also in Settings).
-        @Published var buttons: [PickKind] = PickKind.buttonOrder
+        /// A row's buttons and details, left to right (right-click a button to move it; also in Settings).
+        @Published var slots: [PanelSlot] = PanelSlot.order
         /// Typed keys go into the search (false: they go to the app in front, e.g. after 1Password's Touch ID prompt).
         @Published var hasKeyboard = true
         /// Where the pick is typed, in the caption ("ScreenConnect - Front Desk - Connected", "portal.fm.example.com on this Mac").
@@ -873,25 +873,30 @@ private struct PasswordPickerView: View {
     }
 
     /// The narrowest a row is drawn: the three buttons, the number, the tile and room for a title.
-    static let rowWidth: CGFloat = 640
+    static let rowWidth: CGFloat = 580
 
     private func row(_ item: OnePassword.Item, number: Int?) -> some View {
         let selected = item.id == model.selection
         return HStack(spacing: 12) {
-            // The buttons come first, nearest the session, in the tech's order.
-            HStack(spacing: 6) {
-                ForEach(model.buttons, id: \.self) { kind in action(kind, item, selected) }
+            // In the tech's order: by default Password, the login's details, Username, Username + Password.
+            ForEach(model.slots, id: \.self) { slot in
+                if let kind = slot.kind {
+                    action(kind, slot, item, selected)
+                } else {
+                    HStack(spacing: 12) {
+                        Text(number.map(String.init) ?? "").font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).frame(width: 14)
+                        tile(item, selected: selected)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                            Text(item.username.isEmpty ? item.vault : item.username).font(.system(size: 13)).lineLimit(1)
+                                .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            Text(number.map(String.init) ?? "").font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).frame(width: 14)
-            tile(item, selected: selected)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
-                Text(item.username.isEmpty ? item.vault : item.username).font(.system(size: 13)).lineLimit(1)
-                    .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
-            }
-            Spacer(minLength: 8)
         }
         .padding(.horizontal, 10).frame(height: 60)
         .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Color.accentColor : (hovered == item.id ? Color.primary.opacity(0.07) : .clear)))
@@ -902,8 +907,8 @@ private struct PasswordPickerView: View {
         .help("Click to type it" + (model.windowsNote == nil ? " (the password)" : " the way the Windows screen asks"))
     }
 
-    private func action(_ kind: PickKind, _ item: OnePassword.Item, _ onBlue: Bool) -> some View {
-        let at = model.buttons.firstIndex(of: kind) ?? 0
+    private func action(_ kind: PickKind, _ slot: PanelSlot, _ item: OnePassword.Item, _ onBlue: Bool) -> some View {
+        let at = model.slots.firstIndex(of: slot) ?? 0
         return Button { pick(item, kind) } label: {
             Text(kind.title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
                 .padding(.horizontal, 10).frame(height: 30)
@@ -913,13 +918,13 @@ private struct PasswordPickerView: View {
         .buttonStyle(.plain)
         .help(kind.help + "  (right-click to move this button)")
         .contextMenu {
-            Button("Move Left") { move(kind, by: -1) }.disabled(at == 0)
-            Button("Move Right") { move(kind, by: 1) }.disabled(at == model.buttons.count - 1)
+            Button("Move Left") { move(slot, by: -1) }.disabled(at == 0)
+            Button("Move Right") { move(slot, by: 1) }.disabled(at == model.slots.count - 1)
         }
     }
 
-    private func move(_ kind: PickKind, by step: Int) {
-        model.buttons = PickKind.moved(kind, by: step, in: model.buttons)
-        PickKind.buttonOrder = model.buttons
+    private func move(_ slot: PanelSlot, by step: Int) {
+        model.slots = PanelSlot.moved(slot, by: step, in: model.slots)
+        PanelSlot.order = model.slots
     }
 }

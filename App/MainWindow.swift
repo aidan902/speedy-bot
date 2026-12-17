@@ -306,11 +306,6 @@ struct MainView: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
-                RoundToggle(symbol: "checkmark", label: "⌘V types this Mac's clipboard", isOn: $state.sessionCommandV, size: 22, emptyWhenOff: true)
-                Text("⌘V: types this Mac's clipboard (as \(state.typingShortcutLabel) does)").lineLimit(1).minimumScaleFactor(0.85)
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 8) {
                 RoundToggle(symbol: "checkmark", label: "Windows sessions: Mac shortcuts", isOn: $state.sessionWindowsKeys, size: 22, emptyWhenOff: true)
                 Text("Windows sessions: ⌘C is Ctrl+C, ⌘Tab Alt+Tab, ⌘Q Alt+F4…").lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
@@ -332,13 +327,21 @@ struct MainView: View {
                 ShortcutRecorder(label: state.typingShortcutLabel,
                                  resetLabel: state.typingShortcut == nil ? nil : HotKeySpec.defaultLabel) { state.setTypingShortcut($0) }
             }
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "Computer paste", isOn: $state.computerPaste, size: 22, emptyWhenOff: true)
+                Text("Computer paste: ⌘V in a session types this Mac's clipboard").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            Text("Follows the session window you are working in, wherever the pointer is. On Windows, ⌘ is kept from opening the Start menu. In ScreenConnect's chat, ⌘V still pastes as usual.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Text("1Password password")
                 Spacer()
                 ShortcutRecorder(label: state.passwordShortcutLabel,
                                  resetLabel: state.passwordShortcut == nil ? nil : HotKeySpec.defaultPasswordLabel) { state.setPasswordShortcut($0) }
             }
-            PriorityRow(title: "Panel buttons", items: state.passwordButtons, name: \.title) { state.movePasswordButton($0, by: -1) }
+            PriorityRow(title: "Panel rows", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
             Text("In a session: the keypad's Password key from the keyboard. Search the 1Password on this Mac; press it again (or Return) to type the chosen password. Click the shortcut to choose your own (⌘ or ⌥ need ⇧ or ⌃ with them, or Windows opens a menu).")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -59,7 +59,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(f)
         }
         // What the session in front runs: Windows turns ⌘C into Ctrl+C there, a Mac takes ⌘ shortcuts as they are.
-        if state.masterEnabled, state.sessionShortcuts, state.sessionWindowsKeys || state.sessionCommandV, let machine = state.frontSessionMachine() {
+        if state.masterEnabled, state.sessionShortcuts, state.sessionWindowsKeys || state.computerPaste, let machine = state.frontSessionMachine() {
             let now = state.sessionOS(of: machine)
             if now == nil {
                 let unknown = NSMenuItem(title: "\(machine): not known yet, keys go there unchanged", action: nil, keyEquivalent: "")

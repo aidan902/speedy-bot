@@ -77,8 +77,8 @@ final class AppState: ObservableObject {
     /// Which of the two: ⌘Space (Spotlight), ⌘Tab (the app switcher, with ⇧⌘Tab to go back).
     @Published var sessionSpotlight: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionSpotlightKey, sessionSpotlight) } }
     @Published var sessionAppSwitcher: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionAppSwitcherKey, sessionAppSwitcher) } }
-    /// ⌘V over a session types this Mac's clipboard there (as the typing shortcut does).
-    @Published var sessionCommandV: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionCommandVKey, sessionCommandV) } }
+    /// Computer paste: ⌘V in a ScreenConnect session window types this Mac's clipboard there (as ⇧⌘V does).
+    @Published var computerPaste: Bool { didSet { changed(SpeedyShared.computerPasteKey, computerPaste) } }
     /// Over a Windows session, Mac shortcuts become Windows ones: ⌘C is Ctrl+C, ⌘Tab is Alt+Tab, ⌘Q is Alt+F4…
     @Published var sessionWindowsKeys: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionWindowsKeysKey, sessionWindowsKeys) } }
     /// Why those shortcuts are not reaching the session, when they are not (shown under the switch).
@@ -147,11 +147,11 @@ final class AppState: ObservableObject {
     @Published private(set) var pasteShortcut: HotKeySpec?
     /// The tech's own shortcut for typing into a session (nil = the standard ⌘⇧V).
     @Published private(set) var typingShortcut: HotKeySpec?
-    /// The 1Password panel's three buttons, left to right.
-    @Published var passwordButtons: [PickKind] = PickKind.buttonOrder
-    func movePasswordButton(_ kind: PickKind, by step: Int) {
-        passwordButtons = PickKind.moved(kind, by: step, in: passwordButtons)
-        PickKind.buttonOrder = passwordButtons
+    /// What a row of the 1Password panel shows, left to right.
+    @Published var passwordSlots: [PanelSlot] = PanelSlot.order
+    func movePasswordSlot(_ slot: PanelSlot, by step: Int) {
+        passwordSlots = PanelSlot.moved(slot, by: step, in: passwordSlots)
+        PanelSlot.order = passwordSlots
     }
     /// The tech's own shortcut for typing a 1Password password into a session (nil = the standard ⌃Space).
     @Published private(set) var passwordShortcut: HotKeySpec?
@@ -205,14 +205,15 @@ final class AppState: ObservableObject {
         // Neither ticked cannot be chosen in the window; stored that way, it is read as both.
         let spotlight = SpeedyShared.bool(SpeedyShared.sessionSpotlightKey, default: true)
         let appSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
-        let commandV = SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true)
         let windowsKeys = SpeedyShared.bool(SpeedyShared.sessionWindowsKeysKey, default: true)
         // None ticked cannot be chosen in the window; stored that way, it is read as all of them.
-        let none = !spotlight && !appSwitcher && !commandV && !windowsKeys
+        let none = !spotlight && !appSwitcher && !windowsKeys
         sessionSpotlight = spotlight || none
         sessionAppSwitcher = appSwitcher || none
-        sessionCommandV = commandV || none
         sessionWindowsKeys = windowsKeys || none
+        // Off unless chosen; someone who had ⌘V ticked under the Mac shortcuts (with those on) keeps it.
+        computerPaste = SpeedyShared.defaults.object(forKey: SpeedyShared.computerPasteKey) as? Bool
+            ?? (SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false) && SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true))
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -482,11 +483,10 @@ final class AppState: ObservableObject {
     /// do: the switch goes off, and every tick comes back for the next time it is switched on.
     private func sessionShortcutTicked(_ key: String, _ value: Bool) {
         guard !reloading else { return }
-        if !sessionSpotlight, !sessionAppSwitcher, !sessionCommandV, !sessionWindowsKeys {
+        if !sessionSpotlight, !sessionAppSwitcher, !sessionWindowsKeys {
             sessionShortcuts = false
             sessionSpotlight = true
             sessionAppSwitcher = true
-            sessionCommandV = true
             sessionWindowsKeys = true
             return
         }
@@ -576,8 +576,10 @@ final class AppState: ObservableObject {
             if sessionAppSwitcher { keys.append(.appSwitcher) }
         }
         // ⌘V types with the typing engine, so only while typing into sessions is on.
-        sessionKeys.setShortcuts(keys, commandV: active && sessionShortcuts && sessionCommandV && remoteTyping,
+        // In a Windows hold, ⌘V types (Computer paste) or is Ctrl+V; the typing engine does the typing either way.
+        sessionKeys.setShortcuts(keys, commandV: active && sessionShortcuts && computerPaste && remoteTyping,
                                  windowsKeys: active && sessionShortcuts && sessionWindowsKeys)
+        typer.setComputerPaste(computerPaste && remoteTyping)
     }
 
     /// The 1Password search opened or closed. While it is up it has the keyboard, so ⌘Space and ⌘Tab are not handed

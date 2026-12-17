@@ -610,11 +610,11 @@ if CommandLine.arguments.contains("--selftest") {
     expect("local account", [WindowsPrompt.localAccount("LocalAdmin"), WindowsPrompt.localAccount("CORP\\jsmith"), WindowsPrompt.localAccount("a@b.com")].joined(separator: " "), ".\\LocalAdmin CORP\\jsmith a@b.com")
     expect("sign straight in", String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "LocalAdmin", password: "pw")), String(describing: WindowsPrompt.Typing.text(".\\LocalAdmin\tpw\n")))
     expect("no user name, no typing", String(String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "", password: "pw")).hasPrefix("refuse")), "true")
-    // The panel's buttons: Password, Username, Username + Password unless the tech moves them.
-    expect("button order", PickKind.defaultOrder.map(\.title).joined(separator: " | "), "Password | Username | Username + Password")
-    expect("move a button left", PickKind.moved(.userAndPassword, by: -1, in: PickKind.defaultOrder).map(\.rawValue).joined(separator: " "), "passwordOnly userAndPassword userOnly")
-    expect("cannot move past the end", PickKind.moved(.passwordOnly, by: -1, in: PickKind.defaultOrder).map(\.rawValue).joined(separator: " "), "passwordOnly userOnly userAndPassword")
-    expect("a stored order missing one is completed", PickKind.complete([.userOnly]).map(\.rawValue).joined(separator: " "), "userOnly passwordOnly userAndPassword")
+    // A panel row: Password, the login's details, Username, Username + Password unless the tech moves them.
+    expect("row layout", PanelSlot.defaultOrder.map(\.title).joined(separator: " | "), "Password | Login info | Username | Username + Password")
+    expect("move a button left", PanelSlot.moved(.username, by: -1, in: PanelSlot.defaultOrder).map(\.rawValue).joined(separator: " "), "password username info both")
+    expect("cannot move past the end", PanelSlot.moved(.both, by: 1, in: PanelSlot.defaultOrder).map(\.rawValue).joined(separator: " "), "password info username both")
+    expect("a stored layout missing some is completed", PanelSlot.complete([.both, .both]).map(\.rawValue).joined(separator: " "), "both password info username")
     // The box's buttons: what each one types, on a Windows screen and elsewhere.
     func typed(_ kind: PickKind, _ prompt: WindowsPrompt?) -> String {
         switch kind.text(username: "u", password: "p", prompt: prompt) { case .text(let t): return t.debugDescription; case .refuse: return "refused" }
