@@ -51,12 +51,23 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             toggle("Paste screenshots into \(state.pasteTargetNames)", symbol: "photo.on.rectangle.angled", on: state.screenshotPaste, #selector(toggleScreenshot)),
             toggle("\(state.typingShortcutLabel) types into ScreenConnect", symbol: "keyboard", on: state.remoteTyping, #selector(toggleTyping)),
             toggle("\(state.captureShortcutLabel) captures the ScreenConnect window", symbol: "macwindow.badge.plus", on: state.captureWindow, #selector(toggleCapture)),
-            toggle("Send \(state.sessionShortcutsLabel) to the ScreenConnect session", symbol: "command", on: state.sessionShortcuts, #selector(toggleSessionShortcuts)),
+            toggle("Mac shortcuts in ScreenConnect sessions", symbol: "command", on: state.sessionShortcuts, #selector(toggleSessionShortcuts)),
             toggle("Save screenshots for documentation", symbol: "folder.badge.plus", on: state.saveScreenshots, #selector(toggleSave)),
         ]
         for f in features {
             f.isEnabled = state.masterEnabled
             menu.addItem(f)
+        }
+        // What the session in front runs: Windows turns ⌘C into Ctrl+C there, a Mac takes ⌘ shortcuts as they are.
+        if state.masterEnabled, state.sessionShortcuts, state.sessionWindowsKeys, let machine = state.frontSessionMachine() {
+            let now = state.sessionOS(of: machine)
+            let suffix = now.known ? "" : " (assumed)"
+            let win = choice("\(machine) is Windows\(now.os == .windows ? suffix : "")", symbol: "pc", on: now.os == .windows, #selector(sessionIsWindows))
+            let mac = choice("\(machine) is a Mac\(now.os == .mac ? suffix : "")", symbol: "desktopcomputer", on: now.os == .mac, #selector(sessionIsMac))
+            win.representedObject = machine
+            mac.representedObject = machine
+            menu.addItem(win)
+            menu.addItem(mac)
         }
         if state.remoteTyping, state.masterEnabled {
             menu.addItem(action("Type a 1Password Password…  (\(state.passwordShortcutLabel) in a session)", #selector(password)))
@@ -140,6 +151,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func toggleTyping() { state.remoteTyping.toggle() }
     @objc private func toggleCapture() { state.captureWindow.toggle() }
     @objc private func toggleSessionShortcuts() { state.sessionShortcuts.toggle() }
+    @objc private func sessionIsWindows(_ item: NSMenuItem) { if let m = item.representedObject as? String { state.setSessionOS(.windows, machine: m) } }
+    @objc private func sessionIsMac(_ item: NSMenuItem) { if let m = item.representedObject as? String { state.setSessionOS(.mac, machine: m) } }
     @objc private func toggleSave() { state.saveScreenshots.toggle() }
     @objc private func incident() { state.askForIncident() }
     @objc private func password() { state.keyAction(.password) }

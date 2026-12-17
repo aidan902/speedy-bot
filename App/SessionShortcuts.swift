@@ -294,16 +294,22 @@ enum SessionPointer {
 
     /// Everything that is known when a shortcut is pressed: where the pointer is, and how that was found.
     static func look(client: pid_t) -> (place: Place, detail: String) {
+        let found = lookAtSession(client: client)
+        return (found.place, found.detail)
+    }
+
+    /// As `look`, and the title of the session window the pointer was looked for on ("" when not known).
+    static func lookAtSession(client: pid_t) -> (place: Place, detail: String, title: String) {
         // Straight from Quartz: WindowHitTest.pointer() can fall back on NSEvent and NSScreen, which belong to the
         // main thread.
-        guard let pointer = CGEvent(source: nil)?.location else { return (.elsewhere, "the pointer's place is not known") }
+        guard let pointer = CGEvent(source: nil)?.location else { return (.elsewhere, "the pointer's place is not known", "") }
         let windows = windowsOnScreen()
         let located = locate(pointer, client: client, in: windows, displays: displays(), me: getpid())
         let listed = "window list" + (located.cause.map { ": " + describe($0) } ?? "")
         // Second opinions are asked when the list says the session, or that a window in front of it is in the way
         // (which may be see-through where the pointer is).
         let mayBeSeeThrough = (located.place == .covered || located.place == .otherApp) && located.session != nil && located.cause != nil
-        guard located.place == .session || mayBeSeeThrough else { return (located.place, listed) }
+        guard located.place == .session || mayBeSeeThrough else { return (located.place, listed, located.session?.title ?? "") }
 
         // Asked at the same time and not waited for long.
         let deadline = DispatchTime.now() + .milliseconds(secondOpinionWait)
@@ -350,7 +356,17 @@ enum SessionPointer {
                 underText = number == 0 ? "no window" : "window \(number), too new for the list"
             }
         }
-        return (place, "\(listed); keyboard: \(keyboardText); under the pointer: \(underText)")
+        // The window list's title, else the one Accessibility gave for the window with the keyboard.
+        let windowTitle = located.session.map { $0.title.hasPrefix(Self.sessionTitle) ? $0.title : (title ?? $0.title) } ?? ""
+        return (place, "\(listed); keyboard: \(keyboardText); under the pointer: \(underText)", windowTitle)
+    }
+
+    /// What the key taps ask at a press of ⌘ or ⌥, or of ⌘V: is the pointer on the session window, and is the machine
+    /// behind it Windows (by SessionOSBook: read off its screen, or set by the tech; Windows until known otherwise)?
+    static func sessionUnderPointer(client: pid_t) -> (onSession: Bool, windows: Bool) {
+        let found = lookAtSession(client: client)
+        guard found.place == .session else { return (false, false) }
+        return (true, SessionOSBook.shared.os(forTitle: found.title) == .windows)
     }
 
     /// What the key tap asks, on its own thread, once per hold of Command: does this shortcut belong to the session?
@@ -376,11 +392,18 @@ final class SessionShortcutsController {
     var onNote: ((String?) -> Void)?
 
     private var shortcuts: [SystemShortcut] = []
+    /// ⌘V over a session types this Mac's clipboard; over Windows, holds of ⌘ and ⌥ are translated.
+    private var commandV = false
+    private var windowsKeys = false
+    /// Types this Mac's clipboard into the session in front (⌘V). Called on the main thread.
+    var onTypeClipboard: (() -> Void)?
     private var paused = false
     private var tap: KeyEventTap?
     private var client: pid_t = 0
     /// The keys the taps in use hold back as the session app's own Quit and Hide.
     private var guarded: Set<UInt16> = []
+    /// The letters' key codes the taps in use were made with.
+    private var letters = WindowsKeyMap.Letters()
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     /// macOS refused the taps. Not asked again until the app in front, the permission or the switch changes.
     private var refused = false
@@ -415,22 +438,32 @@ final class SessionShortcutsController {
         KeyEventTap.Delivery(rawValue: SpeedyShared.defaults.string(forKey: SpeedyShared.sessionKeyDeliveryKey) ?? "") ?? .process
     }
 
+    /// The Mac key codes of Q, V, Z, Y and S on the keyboard layout in use (Windows holds, ⌘V).
+    static func letters() -> WindowsKeyMap.Letters {
+        func code(_ c: Character, _ fallback: UInt16) -> UInt16 { LayoutKeyMap.keyCodeWithCommand(for: c).map { UInt16($0) } ?? fallback }
+        return WindowsKeyMap.Letters(q: code("q", 12), v: code("v", 9), z: code("z", 6), y: code("y", 16), s: code("s", 1))
+    }
+
     /// The keys of the session app's own ⌘Q and ⌘H on the keyboard layout in use (see SessionKeyRouter.guarded).
     static func guardedKeys() -> Set<UInt16> {
         let letters: [Character] = ["q", "h"]
         return Set(letters.compactMap { LayoutKeyMap.keyCodeWithCommand(for: $0) })
     }
 
-    /// The shortcuts that are switched on. None: the feature is off.
-    func setShortcuts(_ wanted: [SystemShortcut]) {
-        guard wanted != shortcuts else { return }
+    /// The shortcuts that are switched on (⌘Space, ⌘Tab), whether ⌘V types the clipboard, and whether holds over a
+    /// Windows session are translated. None of them: the feature is off.
+    func setShortcuts(_ wanted: [SystemShortcut], commandV: Bool = false, windowsKeys: Bool = false) {
+        guard wanted != shortcuts || commandV != self.commandV || windowsKeys != self.windowsKeys else { return }
         shortcuts = wanted
+        self.commandV = commandV
+        self.windowsKeys = windowsKeys
+        let anything = !wanted.isEmpty || commandV || windowsKeys
         remove()
         refused = false
         gaveUp = false
         switchOffs = []
         problem = nil
-        if wanted.isEmpty {
+        if !anything {
             for o in observers { o.center.removeObserver(o.token) }
             observers = []
         } else if observers.isEmpty {
@@ -497,7 +530,7 @@ final class SessionShortcutsController {
     /// Brings the key taps in line with the switches, the permission and the app in front. Cheap; called whenever
     /// one of them may have changed, and every second or two besides.
     func sync() {
-        guard !shortcuts.isEmpty else {
+        guard !shortcuts.isEmpty || commandV || windowsKeys else {
             remove()
             passing = nil
             show("off")
@@ -529,19 +562,30 @@ final class SessionShortcutsController {
         if tap != nil, client != front.processIdentifier { remove() }
         // Quit and Hide may have moved with a change of keyboard layout. macOS can hold the layout's notice back
         // while Speedy Bot is not the active app, so this is looked at here as well.
-        if tap != nil, Self.guardedKeys() != guarded { remove() }
+        if tap != nil, Self.guardedKeys() != guarded || Self.letters() != letters { remove() }
+        // What the machine in front runs, read off its screen once when it is not known yet.
+        if windowsKeys { SessionOSDetector.detectFrontSession() }
         if tap == nil {
             guard !refused, !gaveUp else { show(nil); return }
             made += 1
             let number = made
             let keys = Self.guardedKeys()
+            let layoutLetters = Self.letters()
+            let typeHook: @Sendable () -> Void = { [weak self] in
+                DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.onTypeClipboard?() } }
+            }
+            let translation = commandV || windowsKeys
+                ? KeyEventTap.Translation(locate: { client in SessionPointer.sessionUnderPointer(client: client) }, letters: layoutLetters,
+                                          commandV: commandV, windowsKeys: windowsKeys, typeClipboard: typeHook)
+                : nil
             let new = KeyEventTap(client: front.processIdentifier, shortcuts: shortcuts, guarded: keys, delivery: Self.delivery,
                                   decide: { client, keyCode in SessionPointer.shortcutBelongsToSession(client: client, keyCode: keyCode) },
                                   report: { [weak self] why in
                                       DispatchQueue.main.async { [weak self] in
                                           MainActor.assumeIsolated { self?.switchedOff(why, taps: number) }
                                       }
-                                  })
+                                  },
+                                  translation: translation)
             guard let placement = new.start() else {
                 refused = true
                 problem = "macOS did not let Speedy Bot watch for these shortcuts. Under System Settings > Privacy & Security > Accessibility, switch Speedy Bot off and on again."
@@ -551,6 +595,7 @@ final class SessionShortcutsController {
             tap = new
             client = front.processIdentifier
             guarded = keys
+            letters = layoutLetters
             unheard = 0
             problem = nil
             show("watching for the shortcuts (\(placement.rawValue)\(new.watcherOnlyListens ? "" : "; the watcher is an active tap"))")

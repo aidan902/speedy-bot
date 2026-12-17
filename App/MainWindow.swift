@@ -88,8 +88,8 @@ struct MainView: View {
                 }
 
                 Divider().padding(.leading, inset)
-                FeatureRow(symbol: "command", title: "Send \(state.sessionShortcutsLabel) to the ScreenConnect session",
-                           detail: state.sessionShortcutsDetail,
+                FeatureRow(symbol: "command", title: "Mac shortcuts in ScreenConnect sessions",
+                           detail: "With the pointer over a remote session, Mac shortcuts work there the way you expect. With the pointer anywhere else they work on this Mac as always.",
                            isOn: $state.sessionShortcuts)
                 if state.sessionShortcuts { sessionShortcutOptions }
 
@@ -305,7 +305,17 @@ struct MainView: View {
                 Text("⌘Tab: the app switcher (⇧⌘Tab goes back)").lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
             }
-            Text("Where the pointer is when you press the shortcut decides, until you let go of ⌘. A key held down counts once. On a Windows remote ⌘ is the Windows key, so ⌘Tab is Windows+Tab (Task View) and ⌘Space is Windows+Space (the keyboard language); Alt+Tab there is ⌥Tab, with or without this. With a session in full screen, move the pointer to the top edge to use them on this Mac.")
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "⌘V types this Mac's clipboard", isOn: $state.sessionCommandV, size: 22, emptyWhenOff: true)
+                Text("⌘V: types this Mac's clipboard (as \(state.typingShortcutLabel) does)").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "Windows sessions: Mac shortcuts", isOn: $state.sessionWindowsKeys, size: 22, emptyWhenOff: true)
+                Text("Windows sessions: ⌘C is Ctrl+C, ⌘Tab Alt+Tab, ⌘Q Alt+F4…").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            Text("Where the pointer is when you press ⌘ decides, until you let go of it. On a session to a Mac, ⌘Space and ⌘Tab open Spotlight and the app switcher there. On a session to Windows, ⌘ works as Ctrl (⌘C, ⌘X, ⌘A, ⌘Z, ⌘S, ⌘F…), ⇧⌘Z is Ctrl+Y, ⌘Tab is Alt+Tab, ⌘Q is Alt+F4, ⌘Space opens Windows search, ⌘← and ⌘→ go to the start and end of the line, ⌘↑ and ⌘↓ to the top and bottom, and ⌥← and ⌥→ jump a word; ⌘ or ⌥ pressed on its own sends nothing. Each machine is read off its screen the first time (Windows until known); if it guesses wrong, choose Windows or Mac for it in the menu bar. With a session in full screen, move the pointer to the top edge to use these on this Mac.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let note = state.sessionShortcutsNote {
                 Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)

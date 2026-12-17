@@ -201,12 +201,21 @@ final class RemoteTypingController {
         fire()
     }
 
-    private func fire() {
+    /// ⌘V over a session (Mac shortcuts in ScreenConnect sessions): types this Mac's clipboard, as the typing
+    /// shortcut does. The V is let go before anything is typed.
+    func typeFromCommandV() {
+        guard enabled else { return }
+        fire(releaseKey: SessionShortcutsController.letters().v, label: "⌘V")
+    }
+
+    /// `releaseKey` / `label`: the key that started it and its name, when that is not the typing shortcut (⌘V).
+    private func fire(releaseKey: UInt16? = nil, label: String? = nil) {
+        let shortcut = label ?? state.typingShortcutLabel
         guard !typing else { return }
         // The 1Password search can hold the keyboard while the session stays the app in front: the clipboard would be
         // typed into the search (and a line break in it could pick a login), and no front-app check here can see that.
         guard !picker.isOpen else {
-            Toast.show("Close the 1Password search first (Esc), then press \(state.typingShortcutLabel) again", seconds: 3)
+            Toast.show("Close the 1Password search first (Esc), then press \(shortcut) again", seconds: 3)
             return
         }
         guard let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) else { return }
@@ -234,7 +243,7 @@ final class RemoteTypingController {
             return
         }
         if TextTyper.capsLockOn {
-            Toast.show("Caps Lock is on. Turn it off and press \(state.typingShortcutLabel) again", seconds: 3)
+            Toast.show("Caps Lock is on. Turn it off and press \(shortcut) again", seconds: 3)
             return
         }
         guard let (plan, options) = typingPlan(text) else { return }
@@ -246,11 +255,16 @@ final class RemoteTypingController {
             } else {
                 pendingConfirm = (pb.changeCount, Date().addingTimeInterval(5))
                 let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
-                Toast.show("Press \(state.typingShortcutLabel) again to type \(text.count) characters (\(lines) line\(lines == 1 ? "" : "s"))", seconds: 4)
+                Toast.show("Press \(shortcut) again to type \(text.count) characters (\(lines) line\(lines == 1 ? "" : "s"))", seconds: 4)
                 return
             }
         }
-        start(plan: plan, options: options, focus: focus.probe)
+        if let releaseKey {
+            cancelled.set(false)   // start() leaves that to whoever passes a key of their own
+            start(plan: plan, options: options, focus: focus.probe, releaseKey: CGKeyCode(releaseKey), retry: shortcut)
+        } else {
+            start(plan: plan, options: options, focus: focus.probe)
+        }
     }
 
     /// The keys for `text` on this Mac's layout, or nil (with a note) when the layout cannot be read or cannot type

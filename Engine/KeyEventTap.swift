@@ -77,6 +77,42 @@ public final class KeyEventTap: @unchecked Sendable {
         case frontApp = "front"
     }
 
+    /// Mac shortcuts for the remote machine, beyond ⌘Space and ⌘Tab: ⌘V types this Mac's clipboard into the session,
+    /// and over a Windows session holds of ⌘ and ⌥ become what Windows means by them (see WindowsKeyMap).
+    public struct Translation: Sendable {
+        /// Is the pointer over a session window right now, and is its machine Windows? Asked on the taps' thread, at
+        /// a press of ⌘ or ⌥ (Windows) or of ⌘V; it must answer quickly.
+        public var locate: @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool)
+        /// The Mac key codes of Q, V, Z, Y and S on the layout in use.
+        public var letters: WindowsKeyMap.Letters
+        /// ⌘V over a session types this Mac's clipboard there.
+        public var commandV: Bool
+        /// Over a Windows session, holds of ⌘ and ⌥ are translated.
+        public var windowsKeys: Bool
+        /// Told, on the taps' thread, to type the clipboard into the session in front. It must return at once.
+        public var typeClipboard: @Sendable () -> Void
+
+        public init(locate: @escaping @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool), letters: WindowsKeyMap.Letters,
+                    commandV: Bool, windowsKeys: Bool, typeClipboard: @escaping @Sendable () -> Void) {
+            self.locate = locate; self.letters = letters; self.commandV = commandV; self.windowsKeys = windowsKeys
+            self.typeClipboard = typeClipboard
+        }
+    }
+
+    /// A hold of ⌘ or ⌥ over a Windows session: this Mac's modifier keys are held back, and what is pressed in the
+    /// hold is sent to the session as the Windows keys it stands for.
+    private struct WindowsHold {
+        /// The modifier keys the session app has been told are down (the remote machine holds them).
+        var remote: Set<WindowsModifier>
+        /// This Mac's modifier keys as the hold's own events left them (CGEventFlags bits). Held back before macOS
+        /// heard of them, ⌘ and ⌥ may not show in the flags of the keys pressed meanwhile.
+        var physical: UInt64
+        /// Keys pressed in the hold whose release is still to come: this Mac's key → the key sent for it.
+        var sent: [UInt16: UInt16] = [:]
+        /// Keys whose press typed the clipboard (⌘V): their repeats and release go nowhere.
+        var typed: Set<UInt16> = []
+    }
+
     public enum SwitchOff: Sendable {
         /// A callback took longer than macOS waits.
         case tooSlow
@@ -96,6 +132,7 @@ public final class KeyEventTap: @unchecked Sendable {
     private let report: Report
     private let trace: Trace?
     private let kept: Kept?
+    private let translation: Translation?
     private let lock = NSLock()
     // Everything below is guarded by `lock`.
     private var router: SessionKeyRouter
@@ -120,16 +157,22 @@ public final class KeyEventTap: @unchecked Sendable {
     private var listed: Set<UInt16> = []
     /// The unit the last key event's stamp was read in (see EventAge).
     private var stampUnit: EventAge.Unit?
+    /// A hold of ⌘ or ⌥ over a Windows session being translated, if any.
+    private var windowsHold: WindowsHold?
+    /// ⌘V presses (outside such a hold) that typed the clipboard: their repeats and release go nowhere either.
+    private var typedV: Set<UInt16> = []
 
     /// `client`: the session app the shortcuts go to. `guarded`: see SessionKeyRouter.guarded.
     public init(client: pid_t, shortcuts: [SystemShortcut], guarded: Set<UInt16> = [], delivery: Delivery = .process,
-                decide: @escaping Decide, report: @escaping Report, trace: Trace? = nil, kept: Kept? = nil) {
+                decide: @escaping Decide, report: @escaping Report, trace: Trace? = nil, kept: Kept? = nil,
+                translation: Translation? = nil) {
         self.client = client
         self.delivery = delivery
         self.decide = decide
         self.report = report
         self.trace = trace
         self.kept = kept
+        self.translation = translation
         router = SessionKeyRouter(shortcuts: shortcuts, guarded: guarded)
     }
 
@@ -181,10 +224,11 @@ public final class KeyEventTap: @unchecked Sendable {
                                                callback: sessionKeyTapCallback, userInfo: me.toOpaque()) else { continue }
             // A tap is created switched on. This one stays off until Command goes down.
             CGEvent.tapEnable(tap: keys, enable: false)
-            var listening = true
-            var watcher = CGEvent.tapCreate(tap: place.location, place: .headInsertEventTap, options: .listenOnly,
-                                            eventsOfInterest: Self.mask(.flagsChanged),
-                                            callback: sessionKeyWatcherCallback, userInfo: me.toOpaque())
+            // Translating Windows holds means holding ⌘ and ⌥ back: then the watcher has to be an active tap.
+            var listening = translation?.windowsKeys != true
+            var watcher = listening ? CGEvent.tapCreate(tap: place.location, place: .headInsertEventTap, options: .listenOnly,
+                                                        eventsOfInterest: Self.mask(.flagsChanged),
+                                                        callback: sessionKeyWatcherCallback, userInfo: me.toOpaque()) : nil
             if watcher == nil {
                 listening = false
                 watcher = CGEvent.tapCreate(tap: place.location, place: .headInsertEventTap, options: .defaultTap,
@@ -266,6 +310,8 @@ public final class KeyEventTap: @unchecked Sendable {
         if let keys { CGEvent.tapEnable(tap: keys, enable: false) }
         if let watcher { CGEvent.tapEnable(tap: watcher, enable: false) }
         release(router.reset())
+        if windowsHold != nil { endWindowsHold(physical: 0) }
+        typedV = []
         listed = []
         if let loop {
             // Asked from inside the run loop: CFRunLoopStop from outside is ignored by a run loop that has not
@@ -282,7 +328,13 @@ public final class KeyEventTap: @unchecked Sendable {
     public func check() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !stopped, loop != nil else { return true }
-        let held = CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
+        let physical = CGEventSource.flagsState(.hidSystemState).rawValue
+        if windowsHold != nil, physical & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 {
+            // ⌘ and ⌥ are up and the hold never heard it (a password field had the keyboard, say).
+            endWindowsHold(physical: physical)
+            setKeys()
+        }
+        let held = physical & SessionKeyRouter.command != 0
         if held, !router.commandIsDown { return false }
         // Command can be held by a program instead of on the keyboard (a macro tool, a mouse button made into ⌘).
         // The keyboard's own list does not show that; the login session's does, and Tab is still ⌘Tab meanwhile.
@@ -307,7 +359,7 @@ public final class KeyEventTap: @unchecked Sendable {
 
     /// Call with the lock held. Brings the key tap in line with what the router needs.
     private func setKeys() {
-        let wanted = router.wantsKeys
+        let wanted = router.wantsKeys || windowsHold != nil || !typedV.isEmpty
         guard wanted != keysOn, let keys else { return }
         keysOn = wanted
         CGEvent.tapEnable(tap: keys, enable: wanted)
@@ -360,17 +412,48 @@ public final class KeyEventTap: @unchecked Sendable {
             || event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
     }
 
-    /// A modifier key went down or up (the watcher). Never changes the event.
-    fileprivate func watch(_ type: CGEventType, _ event: CGEvent) {
-        guard type == .flagsChanged else { switchedOff(type); return }
+    /// A modifier key went down or up (the watcher). True when it was taken out of the stream: only ⌘ and ⌥ starting
+    /// a hold over a Windows session, and the modifier keys during such a hold.
+    fileprivate func watch(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        guard type == .flagsChanged else { switchedOff(type); return false }
         let ours = Self.isOurs(event)
         let flags = event.flags.rawValue
+        let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        let arrived = Self.now
         lock.lock(); defer { lock.unlock() }
-        guard !stopped else { return }
+        guard !stopped else { return false }
         heard &+= 1
-        guard !ours else { return }
+        guard !ours else { return false }
         let wasDown = router.commandIsDown
         _ = router.handle(.flagsChanged, keyCode: 0, flags: flags, decide: { false })
+        if windowsHold != nil {
+            if WindowsKeyMap.modifierKeys.contains(keyCode) {
+                // This Mac's modifier keys stay here during the hold; the session has the ones the hold sent.
+                windowsHold!.physical = flags & SessionKeyRouter.modifierMask
+                if flags & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 { endWindowsHold(physical: flags) }
+                setKeys()
+                return true
+            }
+            // Caps Lock, fn: passed on, with the session's modifier keys in place of this Mac's.
+            event.flags = CGEventFlags(rawValue: (flags & ~SessionKeyRouter.modifierMask) | Self.flags(of: windowsHold!.remote))
+            return false
+        }
+        if let translation, translation.windowsKeys, startsHold(keyCode: keyCode, flags: flags) {
+            // Asked without the lock, like a shortcut's answer.
+            lock.unlock()
+            let answer = translation.locate(client)
+            lock.lock()
+            guard !stopped else { return false }
+            if answer.onSession, answer.windows, Self.now - arrived <= Self.patience, windowsHold == nil {
+                // The session has had the modifier keys held before this one the ordinary way.
+                var remote: Set<WindowsModifier> = []
+                if flags & SessionKeyRouter.shift != 0 { remote.insert(.shift) }
+                if flags & SessionKeyRouter.control != 0 { remote.insert(.control) }
+                windowsHold = WindowsHold(remote: remote, physical: flags & SessionKeyRouter.modifierMask)
+                setKeys()
+                return true
+            }
+        }
         setKeys()
         // Command has just gone down and a shortcut key is down already: pressed in the very same instant, it
         // came by before the key tap was on, and this Mac is acting on it (or it was being held, which is no
@@ -383,6 +466,100 @@ public final class KeyEventTap: @unchecked Sendable {
             setKeys()
             keptHere(.downBeforeCommand)
         }
+        return false
+    }
+
+    /// This modifier event is ⌘ or ⌥ going down with neither of them down before it: a hold that may be translated.
+    private func startsHold(keyCode: UInt16, flags: UInt64) -> Bool {
+        let bit: UInt64
+        switch keyCode {
+        case 54, 55: bit = SessionKeyRouter.command
+        case 58, 61: bit = SessionKeyRouter.option
+        default: return false
+        }
+        return flags & bit != 0 && flags & (SessionKeyRouter.command | SessionKeyRouter.option) == bit
+    }
+
+    // MARK: Windows holds (all called with the lock held)
+
+    private static func flags(of mods: Set<WindowsModifier>) -> UInt64 { mods.reduce(0) { $0 | $1.macFlag } }
+
+    /// Tells the session app a modifier key went down or up; `after`: what is held once it has.
+    private func sendModifier(_ m: WindowsModifier, down: Bool, after: Set<WindowsModifier>) {
+        guard let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: CGKeyCode(m.macKeyCode), keyDown: down) else { return }
+        e.type = .flagsChanged
+        e.flags = CGEventFlags(rawValue: Self.flags(of: after))
+        e.setIntegerValueField(.eventSourceUserData, value: Self.marker)
+        deliver(e)
+    }
+
+    /// Brings what the session holds to `target`: lets go of what is not wanted first, then presses what is missing.
+    private func hold(_ target: Set<WindowsModifier>) {
+        guard var h = windowsHold, h.remote != target else { return }
+        for m in h.remote.subtracting(target).sorted(by: >) { h.remote.remove(m); sendModifier(m, down: false, after: h.remote) }
+        for m in target.subtracting(h.remote).sorted() { h.remote.insert(m); sendModifier(m, down: true, after: h.remote) }
+        windowsHold = h
+    }
+
+    private func sendKey(_ key: UInt16, down: Bool) {
+        guard let h = windowsHold, let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: CGKeyCode(key), keyDown: down) else { return }
+        e.flags = CGEventFlags(rawValue: Self.flags(of: h.remote))
+        e.setIntegerValueField(.eventSourceUserData, value: Self.marker)
+        deliver(e)
+    }
+
+    /// The hold is over (⌘ and ⌥ are up, or the taps are going): keys still down are let go in the session, and its
+    /// modifier keys are brought back to what this Mac's are (`physical`: CGEventFlags; 0 lets go of all of them).
+    private func endWindowsHold(physical: UInt64) {
+        guard let h = windowsHold else { return }
+        for key in h.sent.values.sorted() { sendKey(key, down: false) }
+        var target: Set<WindowsModifier> = []
+        if physical & SessionKeyRouter.shift != 0 { target.insert(.shift) }
+        if physical & SessionKeyRouter.control != 0 { target.insert(.control) }
+        hold(target)
+        windowsHold = nil
+    }
+
+    /// A key went down or up during a Windows hold. True when it was taken out of the stream (always, but for the
+    /// release of a key that went down before the hold began, which follows its press to the session).
+    private func translate(_ kind: SessionKeyRouter.Kind, keyCode: UInt16, flags: UInt64, isRepeat: Bool, event: CGEvent) -> Bool {
+        guard var h = windowsHold, let translation else { return false }
+        if kind == .keyUp {
+            if let key = h.sent.removeValue(forKey: keyCode) {
+                windowsHold = h
+                sendKey(key, down: false)
+                trace?(keyCode, false, .redirect)
+                return true
+            }
+            if h.typed.remove(keyCode) != nil { windowsHold = h; return true }
+            event.flags = CGEventFlags(rawValue: (flags & ~SessionKeyRouter.modifierMask) | Self.flags(of: h.remote))
+            return false
+        }
+        if isRepeat {
+            // A key held down repeats: again on the remote, like any held key there. One held since before the hold
+            // began, or one that typed the clipboard, does not.
+            guard let key = h.sent[keyCode] else { return true }
+            sendKey(key, down: true)
+            return true
+        }
+        // What is held: as the hold's own modifier events said, and whatever the key's flags add.
+        let held = (flags & SessionKeyRouter.modifierMask) | h.physical
+        switch WindowsKeyMap.translate(keyCode: keyCode, flags: held, letters: translation.letters, commandV: translation.commandV) {
+        case .typeClipboard:
+            h.typed.insert(keyCode)
+            windowsHold = h
+            translation.typeClipboard()
+            trace?(keyCode, true, .swallow)
+        case .press(let mods, let key):
+            if let old = h.sent.removeValue(forKey: keyCode) { windowsHold = h; sendKey(old, down: false) }
+            hold(mods)
+            guard var now = windowsHold else { return true }
+            now.sent[keyCode] = key
+            windowsHold = now
+            sendKey(key, down: true)
+            trace?(keyCode, true, .redirect)
+        }
+        return true
     }
 
     /// Call with the lock held. The hold of Command in progress stays on this Mac by a rule here, not by the pointer.
@@ -418,6 +595,31 @@ public final class KeyEventTap: @unchecked Sendable {
         lock.lock()
         guard !stopped else { lock.unlock(); return false }
         if let age { stampUnit = age.unit }
+        if windowsHold != nil {
+            let taken = translate(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat, event: event)
+            setKeys()
+            lock.unlock()
+            return taken
+        }
+        // ⌘V over a session to a Mac types this Mac's clipboard there. (Over Windows it is part of a hold; with that
+        // off, ⌘ reaches Windows as the Windows key and a ⌘V taken here would leave it pressed alone: Start opens.)
+        if kind == .keyUp, typedV.remove(keyCode) != nil { setKeys(); lock.unlock(); return true }
+        if kind == .keyDown, isRepeat, typedV.contains(keyCode) { lock.unlock(); return true }
+        if let translation, translation.commandV, kind == .keyDown, !isRepeat, !late, keyCode == translation.letters.v,
+           flags & SessionKeyRouter.modifierMask == SessionKeyRouter.command, router.holdIsOpen || router.wantsKeys {
+            lock.unlock()
+            let answer = translation.locate(client)
+            lock.lock()
+            guard !stopped else { lock.unlock(); return false }
+            if answer.onSession, !answer.windows, Self.now - arrived <= Self.patience {
+                typedV.insert(keyCode)
+                translation.typeClipboard()
+                trace?(keyCode, true, .swallow)
+                setKeys()
+                lock.unlock()
+                return true
+            }
+        }
         if kind == .keyDown, !isRepeat, router.holds(keyCode) {
             // A new press of a key that was taken and never seen let go: its release was lost (a password field
             // had the keyboard for a moment, say). The session is told before this press goes anywhere.
@@ -487,10 +689,11 @@ public final class KeyEventTap: @unchecked Sendable {
     }
 }
 
-/// The C callback of the watcher. It only listens: what it returns changes nothing.
+/// The C callback of the watcher. As a listening tap what it returns changes nothing; as an active one (translating
+/// Windows holds) returning nil takes the modifier event out of the stream.
 private func sessionKeyWatcherCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
                                        userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
-    if let userInfo { Unmanaged<KeyEventTap>.fromOpaque(userInfo).takeUnretainedValue().watch(type, event) }
+    if let userInfo, Unmanaged<KeyEventTap>.fromOpaque(userInfo).takeUnretainedValue().watch(type, event) { return nil }
     return Unmanaged.passUnretained(event)
 }
 

@@ -77,6 +77,10 @@ final class AppState: ObservableObject {
     /// Which of the two: ⌘Space (Spotlight), ⌘Tab (the app switcher, with ⇧⌘Tab to go back).
     @Published var sessionSpotlight: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionSpotlightKey, sessionSpotlight) } }
     @Published var sessionAppSwitcher: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionAppSwitcherKey, sessionAppSwitcher) } }
+    /// ⌘V over a session types this Mac's clipboard there (as the typing shortcut does).
+    @Published var sessionCommandV: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionCommandVKey, sessionCommandV) } }
+    /// Over a Windows session, Mac shortcuts become Windows ones: ⌘C is Ctrl+C, ⌘Tab is Alt+Tab, ⌘Q is Alt+F4…
+    @Published var sessionWindowsKeys: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionWindowsKeysKey, sessionWindowsKeys) } }
     /// Why those shortcuts are not reaching the session, when they are not (shown under the switch).
     @Published private(set) var sessionShortcutsNote: String?
     /// "⌘Space and ⌘Tab", or the one of them that is ticked.
@@ -177,6 +181,7 @@ final class AppState: ObservableObject {
     private lazy var sessionKeys: SessionShortcutsController = {
         let keys = SessionShortcutsController()
         keys.onNote = { [weak self] note in self?.sessionShortcutsNote = note }
+        keys.onTypeClipboard = { [weak self] in self?.typer.typeFromCommandV() }
         return keys
     }()
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -195,6 +200,8 @@ final class AppState: ObservableObject {
         let appSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
         sessionSpotlight = spotlight || !appSwitcher
         sessionAppSwitcher = appSwitcher || !spotlight
+        sessionCommandV = SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true)
+        sessionWindowsKeys = SpeedyShared.bool(SpeedyShared.sessionWindowsKeysKey, default: true)
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -460,17 +467,38 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// One of the two ticks under "Send ⌘Space and ⌘Tab" changed. With neither left there is nothing to send:
-    /// the switch goes off, and both ticks come back for the next time it is switched on.
+    /// One of the ticks under "Mac shortcuts in ScreenConnect sessions" changed. With none left there is nothing to
+    /// do: the switch goes off, and every tick comes back for the next time it is switched on.
     private func sessionShortcutTicked(_ key: String, _ value: Bool) {
         guard !reloading else { return }
-        if !sessionSpotlight, !sessionAppSwitcher {
+        if !sessionSpotlight, !sessionAppSwitcher, !sessionCommandV, !sessionWindowsKeys {
             sessionShortcuts = false
             sessionSpotlight = true
             sessionAppSwitcher = true
+            sessionCommandV = true
+            sessionWindowsKeys = true
             return
         }
+        // ⌘Space and ⌘Tab: neither left is fine now that the others remain.
         changed(key, value)
+    }
+
+    // MARK: what each session's machine runs (Windows holds)
+
+    /// The machine of the session window nearest the front, for the menu bar's "is Windows / is a Mac" choice.
+    func frontSessionMachine() -> String? {
+        SessionWindows.all().lazy.compactMap { PickMemory.machine(fromTitle: $0.title) }.first
+    }
+
+    /// What a machine runs, and whether that is known (read off its screen or set by the tech) or only assumed.
+    func sessionOS(of machine: String) -> (os: RemoteOS, known: Bool) {
+        let entry = SessionOSBook.shared.entry(machine: machine)
+        return (entry?.os ?? .windows, entry != nil)
+    }
+
+    func setSessionOS(_ os: RemoteOS, machine: String) {
+        SessionOSBook.shared.set(os, machine: machine, byTech: true)
+        Toast.show("\(machine) is \(os == .windows ? "Windows" : "a Mac"): \(os == .windows ? "⌘C is Ctrl+C there, ⌘Tab is Alt+Tab" : "⌘ shortcuts go there as they are")", seconds: 2.5)
     }
 
     private func apply() {
@@ -515,7 +543,9 @@ final class AppState: ObservableObject {
             if sessionSpotlight { keys.append(.spotlight) }
             if sessionAppSwitcher { keys.append(.appSwitcher) }
         }
-        sessionKeys.setShortcuts(keys)
+        // ⌘V types with the typing engine, so only while typing into sessions is on.
+        sessionKeys.setShortcuts(keys, commandV: active && sessionShortcuts && sessionCommandV && remoteTyping,
+                                 windowsKeys: active && sessionShortcuts && sessionWindowsKeys)
     }
 
     /// The 1Password search opened or closed. While it is up it has the keyboard, so ⌘Space and ⌘Tab are not handed

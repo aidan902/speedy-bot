@@ -70,6 +70,9 @@ enum SpeedyShared {
     static let sessionShortcutsKey = "sessionShortcuts"
     static let sessionSpotlightKey = "sessionSpotlight"
     static let sessionAppSwitcherKey = "sessionAppSwitcher"
+    /// ⌘V over a session types this Mac's clipboard there; over a Windows session ⌘C is Ctrl+C, ⌘Tab Alt+Tab, and so on.
+    static let sessionCommandVKey = "sessionCommandV"
+    static let sessionWindowsKeysKey = "sessionWindowsKeys"
     /// How those shortcuts are handed to the session app: unset or "process" (posted to its process), or "front"
     /// (put back for the app that has the keyboard). No control in the window; `--check-session-keys` tries both.
     static let sessionKeyDeliveryKey = "sessionKeyDelivery"

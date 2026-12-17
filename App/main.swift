@@ -622,6 +622,42 @@ if CommandLine.arguments.contains("--selftest") {
     expect("password, one user", typed(.passwordOnly, .signIn(userBox: false)), #""p\n""#)
     expect("user only, other user", typed(.userOnly, .signIn(userBox: true)), #"".\\u""#)
     expect("lock screen refuses any button", typed(.userAndPassword, .lockScreen), "refused")
+    // Mac shortcuts over a Windows session (the U.S. layout's letter keys), and the key codes behind them.
+    let cmdBit = SessionKeyRouter.command, optBit = SessionKeyRouter.option, shiftBit = SessionKeyRouter.shift
+    func win(_ key: Int, _ mods: UInt64, commandV: Bool = true) -> String {
+        WindowsKeyMap.describe(WindowsKeyMap.translate(keyCode: UInt16(key), flags: mods, commandV: commandV),
+                               names: [8: "C", 9: "V", 12: "Q", 6: "Z", 16: "Y", 1: "S", 7: "X"])
+    }
+    expect("⌘C", win(kVK_ANSI_C, cmdBit), "Ctrl+C")
+    expect("⌘V types", win(kVK_ANSI_V, cmdBit), "type the clipboard")
+    expect("⌘V without typing", win(kVK_ANSI_V, cmdBit, commandV: false), "Ctrl+V")
+    expect("⇧⌘Z", win(kVK_ANSI_Z, cmdBit | shiftBit), "Ctrl+Y")
+    expect("⇧⌘S", win(kVK_ANSI_S, cmdBit | shiftBit), "Ctrl+Shift+S")
+    expect("⌘Tab", win(kVK_Tab, cmdBit), "Alt+Tab")
+    expect("⇧⌘Tab", win(kVK_Tab, cmdBit | shiftBit), "Alt+Shift+Tab")
+    expect("⌘Q", win(kVK_ANSI_Q, cmdBit), "Alt+F4")
+    expect("⌘Space", win(kVK_Space, cmdBit), "Win+S")
+    expect("⌘←", win(kVK_LeftArrow, cmdBit), "Home")
+    expect("⇧⌘→", win(kVK_RightArrow, cmdBit | shiftBit), "Shift+End")
+    expect("⌘↑", win(kVK_UpArrow, cmdBit), "Ctrl+Home")
+    expect("⌥←", win(kVK_LeftArrow, optBit), "Ctrl+Left")
+    expect("⌥⌫", win(kVK_Delete, optBit), "Ctrl+Backspace")
+    expect("⌥X", win(kVK_ANSI_X, optBit), "Alt+X")
+    let codes: [(UInt16, Int)] = [(WindowsKeyMap.tab, kVK_Tab), (WindowsKeyMap.space, kVK_Space), (WindowsKeyMap.delete, kVK_Delete),
+        (WindowsKeyMap.forwardDelete, kVK_ForwardDelete), (WindowsKeyMap.left, kVK_LeftArrow), (WindowsKeyMap.right, kVK_RightArrow),
+        (WindowsKeyMap.down, kVK_DownArrow), (WindowsKeyMap.up, kVK_UpArrow), (WindowsKeyMap.home, kVK_Home), (WindowsKeyMap.end, kVK_End),
+        (WindowsKeyMap.f4, kVK_F4), (WindowsModifier.control.macKeyCode, kVK_Control), (WindowsModifier.alt.macKeyCode, kVK_Option),
+        (WindowsModifier.shift.macKeyCode, kVK_Shift), (WindowsModifier.windows.macKeyCode, kVK_Command)]
+    expect("key codes", String(codes.allSatisfy { Int($0.0) == $0.1 }), "true")
+    expect("modifier key codes", WindowsKeyMap.modifierKeys.sorted().map(String.init).joined(separator: " "),
+           [kVK_RightCommand, kVK_Command, kVK_Shift, kVK_Option, kVK_Control, kVK_RightShift, kVK_RightOption, kVK_RightControl].sorted().map(String.init).joined(separator: " "))
+    // What a session's machine runs, read off its screen.
+    func os(_ texts: [(String, Double)]) -> String { RemoteOS.classify(texts.map { line($0.0, $0.1) })?.rawValue ?? "nil" }
+    expect("mac menu bar", os([("Finder File Edit View Go Window Help", 0.01)]), "mac")
+    expect("mac lock screen", os([("Wednesday, December 17", 0.1), ("9:41", 0.15), ("LocalAdmin", 0.8), ("Enter Password", 0.85)]), "mac")
+    expect("windows sign-in", os([("Other user", 0.5), ("User name", 0.55), ("Password", 0.6), ("Sign in to: CORP", 0.65)]), "windows")
+    expect("windows taskbar clock", os([("3:40 PM", 0.95), ("12/17/2026", 0.97)]), "windows")
+    expect("a lock screen alone says nothing", os([("3:40", 0.3), ("Wednesday, November 25", 0.35)]), "nil")
     expect("machine", PickMemory.machine(fromTitle: "ScreenConnect - LAB-ROOM12 - Connected") ?? "nil", "LAB-ROOM12")
     expect("name start", [PickMemory.prefix(of: "LAB-ROOM12") ?? "nil", PickMemory.prefix(of: "DESKTOP-4F2K9") ?? "nil", PickMemory.prefix(of: "FRONTDESK") ?? "nil"].joined(separator: " "), "LAB nil nil")
     let picks = ["LAB-LOBBY": PickMemory.Pick(id: "lobby", at: 1), "LAB-GYM": PickMemory.Pick(id: "gym", at: 2), "ABC-1": PickMemory.Pick(id: "abc", at: 3)]
