@@ -949,6 +949,16 @@ func heldKeyCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, 
     return Unmanaged.passUnretained(event)
 }
 
+/// A tap that takes the same key out of the stream, the way the app's key tap takes a shortcut.
+func takenKeyCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if type == .keyDown || type == .keyUp, event.getIntegerValueField(.keyboardEventKeycode) == Int64(HeldKey.key) {
+        let listed = CGEventSource.keyState(.hidSystemState, key: HeldKey.key)
+        if type == .keyDown { HeldKey.presses.append(listed) } else { HeldKey.releases.append(listed) }
+        return nil
+    }
+    return Unmanaged.passUnretained(event)
+}
+
 /// What the system counts, against what reaches a tap where the keyboard's events enter.
 func counters() {
     Run.number += 1
@@ -1026,6 +1036,34 @@ func counters() {
         Report.notice("a key press held up by a tap", "no tap could be made here; not tried")
     }
 
+    // And a press that a tap takes out of the stream, as the app's key tap does with a shortcut: does the system
+    // ever list that key as down? (If not, its list says nothing about whether a taken key is still held.)
+    HeldKey.presses = []
+    HeldKey.releases = []
+    if let taker = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: keyMask,
+                                     callback: takenKeyCallback, userInfo: nil) {
+        let source = CFMachPortCreateRunLoopSource(nil, taker, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        pause(0.1)
+        let tries = 10
+        var soon = 0, later = 0
+        for _ in 0..<tries {
+            Keyboard.post(f19, down: true, flags: []); pause(0.03)
+            if isDown() { soon += 1 }
+            pause(0.25)
+            if isDown() { later += 1 }
+            Keyboard.post(f19, down: false, flags: []); pause(0.04)
+        }
+        pause(0.2)
+        let left = isDown()
+        CGEvent.tapEnable(tap: taker, enable: false)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        CFMachPortInvalidate(taker)
+        Report.notice("a key press that a tap takes out of the stream", "of \(tries) presses the tap took \(HeldKey.presses.count) (and \(HeldKey.releases.count) releases); the system listed the key as down 30 ms after the press at \(soon) of them, and 280 ms after it at \(later); listed as down once all were let go: \(left)")
+    } else {
+        Report.notice("a key press that a tap takes out of the stream", "no tap could be made here; not tried")
+    }
+
     // Is a tap really on (or off) by the time the call that asks for it returns?
     if let probe = CGEvent.tapCreate(tap: .cghidEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: flagsMask,
                                      callback: { _, _, event, _ in Unmanaged.passUnretained(event) }, userInfo: nil) {
@@ -1046,6 +1084,163 @@ func counters() {
     } else {
         Report.notice("switching a tap on and off", "no tap could be made here; not tried")
     }
+}
+
+/// Command is let go before the key that went to the session. The key's release still has to reach the session
+/// app: once, and when the key really is let go. (The app looks after held keys twice a second here.)
+func commandUpFirst(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). ⌘ let go before Tab (\(label))")
+    let r = Run.receiver
+    _ = r.bringToFront()
+    movePointer(to: Run.over)
+    pause(0.8)
+    r.setMark(); Run.taps.setMark()
+    Keyboard.post(commandKey, down: true, flags: .maskCommand); pause(0.06)
+    Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.15)
+    let pressed = r.handedOver("keyDown", tabKey)
+    Keyboard.post(commandKey, down: false, flags: [])
+    pause(2.6)
+    let early = r.handedOver("keyUp", tabKey)
+    let whileDown = Run.taps.inSystem().first { $0.mask == keyMask }?.enabled
+    Keyboard.post(tabKey, down: false, flags: []); pause(0.5)
+    let released = r.handedOver("keyUp", tabKey), stray = r.ordinary("keyUp", tabKey)
+    let afterwards = Run.taps.inSystem().first { $0.mask == keyMask }?.enabled
+    print("  the receiver saw: \(r.sinceMark.joined(separator: " | "))")
+    print("  the taps said: \(Run.taps.sinceMark.isEmpty ? "(nothing)" : Run.taps.sinceMark.joined(separator: " | "))")
+    Report.expect("\(label): with ⌘ let go first, the session app is told of Tab's release once, and when Tab is let go",
+                  pressed == 1 && early == 0 && released == 1 && stray == 0,
+                  "presses \(pressed); releases before Tab was let go \(early), in all \(released); releases that came the ordinary way \(stray)")
+    Report.expect("\(label): the key tap stays on until that Tab is let go, and is off afterwards", whileDown == true && afterwards == false,
+                  "while Tab was down: \(String(describing: whileDown)), afterwards: \(String(describing: afterwards))")
+}
+
+/// A password field takes the keyboard while a key that went to the session is still down. Its release will not
+/// be seen then, so the session app has to be told that the key was let go.
+func secureInputMidHold(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). Secure Input comes on while Tab is down (\(label))")
+    let r = Run.receiver
+    _ = r.bringToFront()
+    movePointer(to: Run.over)
+    pause(0.8)
+    r.setMark(); Run.taps.setMark()
+    Keyboard.post(commandKey, down: true, flags: .maskCommand); pause(0.06)
+    Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.15)
+    let pressed = r.handedOver("keyDown", tabKey)
+    Keyboard.post(commandKey, down: false, flags: []); pause(0.1)
+    kill(r.pid, SIGUSR2)
+    pause(2.2)
+    let on = IsSecureEventInputEnabled()
+    let told = r.handedOver("keyUp", tabKey)
+    Keyboard.post(tabKey, down: false, flags: []); pause(0.3)
+    kill(r.pid, SIGUSR2)
+    pause(1.5)
+    let inAll = r.handedOver("keyUp", tabKey)
+    let keyTap = Run.taps.inSystem().first { $0.mask == keyMask }?.enabled
+    print("  the receiver saw: \(r.sinceMark.joined(separator: " | "))")
+    print("  the taps said: \(Run.taps.sinceMark.isEmpty ? "(nothing)" : Run.taps.sinceMark.joined(separator: " | "))")
+    if on, pressed == 1 {
+        Report.expect("\(label): a key the session app was given is let go there when a password field takes the keyboard",
+                      told == 1 && inAll == 1 && keyTap == false && !IsSecureEventInputEnabled(),
+                      "releases handed over while Secure Input was on \(told), in all \(inAll); key tap on afterwards: \(String(describing: keyTap)); Secure Input still on: \(IsSecureEventInputEnabled())")
+    } else {
+        Report.notice("\(label): Secure Input while Tab is down", "not tried as meant: Secure Input came on=\(on), Tab presses handed over=\(pressed), releases \(inAll)")
+    }
+}
+
+/// Stands in for another program's key tap that sits behind the app's taps and takes its time over every press
+/// of Tab. While a press waits there, the system does not list the key as down yet. (Main thread only.)
+enum Slow {
+    static var delay: useconds_t = 5_000
+    static var held = 0
+}
+
+func slowTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if type == .keyDown, event.getIntegerValueField(.keyboardEventKeycode) == Int64(tabKey) {
+        Slow.held += 1
+        usleep(Slow.delay)
+    }
+    return Unmanaged.passUnretained(event)
+}
+
+/// How often the app has written down, so far, each of its three reasons for keeping a hold of Command on this
+/// Mac: a shortcut key was down before ⌘; one was let go whose press never came by; the other one was down unseen.
+func safeguardCounts() -> [Int] {
+    pause(1.5)   // the system log is written a moment behind
+    let logged = shell("/usr/bin/log", ["show", "--last", "30m", "--style", "compact", "--predicate", "subsystem == \"net.fm.speedybot\""])
+    let lines = logged.split(separator: "\n").map(String.init)
+    return ["was down before ⌘ was", "whose press never came by", "another shortcut key was down already"].map { reason in lines.filter { $0.contains(reason) }.count }
+}
+
+/// ⌘ and Tab in the same instant, with another program's tap behind the app's that holds Tab's press up. When
+/// that Tab got by before the key tap was on, the app cannot see it as down yet (the system lists a key only
+/// once its press is past every tap). It has to tell from what follows: Tab's release, or the other shortcut
+/// pressed while Tab is still down. Either way one hold must go to one machine.
+func slowTapBehind(_ label: String) {
+    Run.number += 1
+    print("\n=== \(clock()) \(Run.number). ⌘ and Tab in the same instant, with a slow tap behind the app's (\(label))")
+    guard let slow = CGEvent.tapCreate(tap: .cghidEventTap, place: .tailAppendEventTap, options: .defaultTap, eventsOfInterest: keyMask,
+                                       callback: slowTapCallback, userInfo: nil) else {
+        Report.notice("\(label): a slow tap behind the app's", "no tap could be made here; not tried")
+        return
+    }
+    CGEvent.tapEnable(tap: slow, enable: false)
+    let source = CFMachPortCreateRunLoopSource(nil, slow, 0)
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    let r = Run.receiver
+    let before = safeguardCounts()
+    Slow.held = 0
+    var rows: [String] = []
+    var parted: [String] = []
+    for then in ["Tab again", "Space while Tab is still down"] {
+        var session = 0, here = 0
+        for _ in 0..<6 {
+            guard r.bringToFront() else { continue }
+            movePointer(to: Run.over)
+            pause(0.5)
+            let windowsBefore = windowCounts()
+            r.setMark(); Run.taps.setMark()
+            // Only on while the keys are pressed: this thread answers for it, and must not be busy elsewhere.
+            CGEvent.tapEnable(tap: slow, enable: true)
+            Keyboard.post(commandKey, down: true, flags: .maskCommand)
+            Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.05)
+            if then == "Tab again" {
+                Keyboard.post(tabKey, down: false, flags: .maskCommand); pause(0.12)
+                Keyboard.post(tabKey, down: true, flags: .maskCommand); pause(0.05)
+                Keyboard.post(tabKey, down: false, flags: .maskCommand); pause(0.25)
+            } else {
+                Keyboard.post(spaceKey, down: true, flags: .maskCommand); pause(0.05)
+                Keyboard.post(spaceKey, down: false, flags: .maskCommand); pause(0.05)
+                Keyboard.post(tabKey, down: false, flags: .maskCommand); pause(0.25)
+            }
+            CGEvent.tapEnable(tap: slow, enable: false)
+            let windowsHeld = windowCounts()
+            Keyboard.post(commandKey, down: false, flags: [])
+            pause(0.6)
+            let tabs = r.handedOver("keyDown", tabKey), spaces = r.handedOver("keyDown", spaceKey)
+            let wanted = then == "Tab again" ? (tabs: 2, spaces: 0) : (tabs: 1, spaces: 1)
+            let new = added(windowsBefore, windowsHeld)
+            let acted = new.contains { $0.hasPrefix("Dock ") } || frontApp().pid != r.pid
+            if tabs == wanted.tabs, spaces == wanted.spaces, !acted {
+                session += 1
+            } else if tabs == 0, spaces == 0, acted {
+                here += 1
+            } else {
+                parted.append("then \(then): handed over Tab \(tabs) of \(wanted.tabs), Space \(spaces) of \(wanted.spaces), this Mac acted: \(acted) (new: \(new.joined(separator: ", "))); taps: \(Run.taps.sinceMark.joined(separator: " | "))")
+            }
+            if !panels(of: ["Spotlight", "Siri"]).isEmpty { closePanels(of: ["Spotlight", "Siri"]) }
+        }
+        rows.append("then \(then): session \(session), this Mac \(here)")
+    }
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+    CFMachPortInvalidate(slow)
+    let after = safeguardCounts()
+    for row in rows { print("  " + row) }
+    for line in parted { print("  PARTED " + line) }
+    Report.notice("\(label): ⌘ and Tab in the same instant, a slow tap behind the app's",
+                  "\(rows.joined(separator: " | ")); the slow tap held \(Slow.held) presses of Tab up for \(Slow.delay / 1000) ms each; meanwhile the app kept a hold on this Mac \(after[0] - before[0]) times because a shortcut key was down before ⌘, \(after[1] - before[1]) times because one was let go whose press never came by, \(after[2] - before[2]) times because the other one was down unseen")
+    Report.expect("\(label): with another program's tap holding Tab up, one hold still never works on both machines", parted.isEmpty, parted.joined(separator: " || "))
 }
 
 /// ⌘, then Tab twice in the same hold, with less and less time between ⌘ and the first Tab. Whatever becomes of
@@ -1133,7 +1328,10 @@ func runDriver() {
         basics("the app's controller")
         lifetime("the app's controller", other: textEdit)
         details("the app's controller", direct: false)
+        commandUpFirst("the app's controller")
+        slowTapBehind("the app's controller")
         secureInput("the app's controller")
+        secureInputMidHold("the app's controller")
         endedSession("the app's controller")
         fullScreen("the app's controller", display: display)
         stoppedMidHold("the app's controller")
@@ -1161,6 +1359,9 @@ func runDriver() {
         Report.expect("the taps never thought macOS was hiding the keyboard from them", deaf == 0, doubts.joined(separator: " | "))
         if !doubts.isEmpty { Report.notice("the watcher's own check", "said no \(doubts.count) times, \(deaf) of them twice or more in a row") }
         gapSeries("key taps, posted to the process")
+        commandUpFirst("key taps, posted to the process")
+        slowTapBehind("key taps, posted to the process")
+        secureInputMidHold("key taps, posted to the process")
         stoppedMidHold("key taps, posted to the process")
     } else {
         Report.expect("the key taps start", false, Run.taps.lines().joined(separator: " | "))
@@ -1182,10 +1383,11 @@ func runDriver() {
     javaReceiver(directory: directory)
 
     print("\n=== What the app wrote to the system log")
-    let logged = shell("/usr/bin/log", ["show", "--last", "12m", "--style", "compact", "--predicate", "subsystem == \"net.fm.speedybot\""])
+    let logged = shell("/usr/bin/log", ["show", "--last", "30m", "--style", "compact", "--predicate", "subsystem == \"net.fm.speedybot\""])
     let lines = logged.split(separator: "\n").map(String.init)
     for line in lines.suffix(260) { print("  " + line) }
-    Report.notice("the app's log", "\(lines.count) lines; to the session: \(lines.filter { $0.contains("goes to the session") }.count), stayed on this Mac: \(lines.filter { $0.contains("stays on this Mac (pointer") }.count)")
+    func count(_ text: String) -> Int { lines.filter { $0.contains(text) }.count }
+    Report.notice("the app's log", "\(lines.count) lines; to the session: \(count("goes to the session")), stayed on this Mac: \(count("stays on this Mac (pointer")); a hold kept here because a shortcut key was down before ⌘: \(count("was down before ⌘ was")), because one was let go whose press never came by: \(count("whose press never came by")), because the other one was down unseen: \(count("another shortcut key was down already")), because a press came too late: \(count("too late to be sent"))")
 }
 
 /// The ScreenConnect client is a Java program. What does Java make of keys that are handed over?
@@ -1258,8 +1460,8 @@ func javaReceiver(directory: String) {
 }
 
 // A check that hangs must not hold the machine.
-DispatchQueue.global().asyncAfter(deadline: .now() + 900) {
-    print("gave up after fifteen minutes")
+DispatchQueue.global().asyncAfter(deadline: .now() + 1200) {
+    print("gave up after twenty minutes")
     for (title, text) in Report.notices { print("NOTICE \(title) :: \(text)") }
     for failure in Report.failures { print("FAILED \(failure)") }
     exit(3)

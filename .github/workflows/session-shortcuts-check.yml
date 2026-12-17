@@ -53,6 +53,42 @@ jobs:
             echo "::notice title=build and self-test::$(tail -n 2 "$RUNNER_TEMP/build.txt" | tr '\n' ' ')"
           fi
           exit "$status"
+      - name: Draw the window (the app's own --snapshot), to look at the new switch
+        continue-on-error: true
+        run: |
+          # Only pictures: nothing here may stop the job.
+          set +e
+          # Settings are changed in this runner's own preferences only. The other switches go off so that the
+          # new one, which is further down the page, fits in the picture.
+          app="$RUNNER_TEMP/build/Build/Products/Release/Speedy Bot.app/Contents/MacOS/Speedy Bot"
+          group="SRPFLCC723.net.fm.speedybot"
+          # An app signed with its app group may keep its settings in the group's folder instead: written to both.
+          container="$HOME/Library/Group Containers/$group/Library/Preferences"
+          mkdir -p "$container" 2>/dev/null || echo "(the app group's folder could not be made here)"
+          pref() {
+            defaults write "$group" "$1" -bool "$2"
+            [ -d "$container" ] && defaults write "$container/$group" "$1" -bool "$2"
+          }
+          draw() {
+            perl -e 'alarm shift; exec @ARGV' 90 "$app" --snapshot "$RUNNER_TEMP/window-$1.png" \
+              || echo "::warning::drawing the window ($1) failed"
+          }
+          draw untouched
+          pref screenshotPaste false; pref remoteTyping false; pref captureWindow false
+          draw off
+          pref sessionShortcuts true
+          draw on
+          pref sessionAppSwitcher false
+          draw one
+          cmp -s "$RUNNER_TEMP/window-off.png" "$RUNNER_TEMP/window-on.png" \
+            && echo "::warning::the pictures with the switch off and on are the same: the setting did not reach the app"
+          for which in untouched off on one; do
+            file="$RUNNER_TEMP/window-$which.png"
+            [ -s "$file" ] || continue
+            echo "PICTURE-BEGIN $which $(wc -c < "$file" | tr -d ' ') bytes"
+            openssl base64 -in "$file"
+            echo "PICTURE-END $which"
+          done
 
   keys:
     name: The real key taps (${{ matrix.os }})
