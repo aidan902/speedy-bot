@@ -398,6 +398,13 @@ if CommandLine.arguments.contains("--selftest") {
         expect("names unreadable", spot(500, 500, desk + [nameless, other]), "session")
         expect("names unreadable, small window in front", spot(500, 500, desk + [W(id: 75, pid: 7, bounds: CGRect(x: 400, y: 400, width: 380, height: 260)), nameless]), "chatWindow")
         expect("no session window", spot(500, 500, desk + [other, helper]), "noWindow")
+        // A session that is over keeps its window; the title says so, and ⌘Tab has to get the tech away from it.
+        for state in ["Disconnected", "Stopped", "stopped"] {
+            expect("ended (\(state))", spot(500, 500, desk + [W(id: 70, pid: 7, bounds: session.bounds, title: "ScreenConnect - LAB-ROOM12 - \(state)"), other]), "ended")
+        }
+        expect("a state nobody has seen yet counts as connected", spot(500, 500, desk + [W(id: 70, pid: 7, bounds: session.bounds, title: "ScreenConnect - LAB-ROOM12 - Waiting"), other]), "session")
+        expect("a name that ends like a state", "\(SessionPointer.hasEnded("ScreenConnect - Stopped")) \(SessionPointer.hasEnded("ScreenConnect - Stopped - Connected")) \(SessionPointer.hasEnded(""))", "false false false")
+        expect("the connected session behind an ended one", spot(500, 500, desk + [W(id: 80, pid: 7, bounds: session.bounds, title: "ScreenConnect - FRONT-DESK - Disconnected"), session]), "ended")
         // This Mac's own things over the session: a menu, a notification, Speedy Bot's own note (which does not count).
         let menu = W(id: 23, pid: 5, owner: "Finder", layer: 101, bounds: CGRect(x: 400, y: 30, width: 260, height: 600))
         expect("a menu over it", spot(500, 500, [menu] + desk + [session]), "covered")
@@ -414,6 +421,11 @@ if CommandLine.arguments.contains("--selftest") {
         expect("full screen, menu bar down", spot(500, 10, [menuBar, strip, full]), "covered")
         expect("full screen, on the strip", spot(500, 40, [menuBar, strip, full]), "session")
         expect("full screen above the windows", spot(500, 500, [W(id: 78, pid: 7, layer: 1000, bounds: screen)] + desk), "session")
+        // The top edge of a screen is this Mac's even before the menu bar has come down, on every screen.
+        expect("full screen, pointer at the top edge", "\(spot(500, 0, [full])) \(spot(500, 1.5, [full])) \(spot(500, 2, [full]))", "topEdge topEdge session")
+        let second = CGRect(x: 1728, y: -200, width: 1920, height: 1080)
+        let fullOnSecond = W(id: 79, pid: 7, bounds: second, title: session.title)
+        expect("top edge of a second screen", "\(found(2500, -200, [fullOnSecond], displays: [screen, second]).place) \(found(2500, 0, [fullOnSecond], displays: [screen, second]).place)", "topEdge session")
         expect("second display", "\(found(2500, 500, desk + [W(id: 79, pid: 7, bounds: CGRect(x: 1728, y: 0, width: 1920, height: 1080), title: session.title)], displays: [screen, CGRect(x: 1728, y: 0, width: 1920, height: 1080)]).place)", "session")
 
         // Two things the window list cannot know: which app has the keyboard, and which window a click would reach.
@@ -428,6 +440,14 @@ if CommandLine.arguments.contains("--selftest") {
         expect("a window too new for the list", settled(keyboard: 7, under: 555), "covered")
         expect("no window found", settled(keyboard: 7, under: 0), "session")
         expect("never upgrades", "\(SessionPointer.settle(found(50, 500, list), client: 7, keyboard: 7, under: 70, in: list))", "elsewhere")
+        // When Accessibility does not say who has the keyboard, the window in front of all the others has to be the
+        // session app's. (Another app came forward and the taps have not been told yet.) Speedy Bot's own do not count.
+        let behind = desk + [other, session]
+        let beside = found(500, 500, behind)
+        func settledBehind(keyboard: pid_t?, in windows: [W]) -> String { "\(SessionPointer.settle(beside, client: 7, keyboard: keyboard, under: 70, in: windows, me: 99))" }
+        expect("another app in front, keyboard not known", "\(beside.place) \(settledBehind(keyboard: nil, in: behind)) \(settledBehind(keyboard: 0, in: behind))", "session keyboardElsewhere keyboardElsewhere")
+        expect("another app's window in front, the session has the keyboard", settledBehind(keyboard: 7, in: behind), "session")
+        expect("Speedy Bot's own window in front, keyboard not known", settledBehind(keyboard: nil, in: desk + [W(id: 98, pid: 99, bounds: other.bounds, title: "Speedy Bot"), session]), "session")
     }
     for f in failures { print("FAIL \(f)") }
     // Shortcuts pressed in a session must not leave a bare Windows-key or Alt tap on the remote.
@@ -939,7 +959,7 @@ if let at = CommandLine.arguments.firstIndex(of: "--check-session-keys") {
     print("session-keys: for the next 60 seconds, press ⌘Space and ⌘Tab with the pointer over the session, then with it somewhere else")
     for _ in 0..<60 {
         idle(1)
-        if !tap.check() { print("session-keys: ⌘ is down, and macOS has not told this check so (Secure Input, or the permission)") }
+        if !tap.check() { print("session-keys: macOS is not showing this check the ⌘ key (Secure Input, or the permission)") }
     }
     tap.stop()
     if words.contains("keep") {

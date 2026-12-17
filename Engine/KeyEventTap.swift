@@ -86,6 +86,11 @@ public final class KeyEventTap: @unchecked Sendable {
     private var stopped = false
     /// The taps' thread's run loop, once it is serving them.
     private var loop: CFRunLoop?
+    /// How many modifier-key events the watcher has heard, and how many `check` last knew of.
+    private var heard: UInt32 = 0
+    private var heardBefore: UInt32 = 0
+    /// The system's own count of modifier-key events when the watcher was last known to be hearing them.
+    private var countedThen: UInt32 = 0
 
     /// `client`: the session app the shortcuts go to. `guarded`: see SessionKeyRouter.guarded.
     public init(client: pid_t, shortcuts: [SystemShortcut], guarded: Set<UInt16> = [], delivery: Delivery = .process,
@@ -103,6 +108,11 @@ public final class KeyEventTap: @unchecked Sendable {
     }
 
     private static var now: UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+
+    /// Modifier-key presses and releases on the keyboard itself, as the system counts them.
+    private static var modifierEvents: UInt32 { CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged) }
+    /// This many of them counted and none heard: the watcher is being shown nothing.
+    static let unheardLimit: UInt32 = 8
 
     /// Creates the taps and the thread that serves them, at the first of these places macOS allows. Returns where
     /// they sit, or nil when macOS refuses them (no Accessibility permission). Taps that were stopped are not
@@ -137,6 +147,7 @@ public final class KeyEventTap: @unchecked Sendable {
             self.watcher = watcher
             self.listening = listening
             placement = place
+            countedThen = Self.modifierEvents
             // A hold of Command that is already under way began before anyone was watching: it stays with this
             // Mac. (Read after the listening watcher exists, so no change of Command can slip in between.)
             if CGEventSource.flagsState(.hidSystemState).contains(.maskCommand) {
@@ -207,7 +218,9 @@ public final class KeyEventTap: @unchecked Sendable {
     }
 
     /// Called now and then from outside (the main thread): puts right what a missed event left behind. Returns
-    /// false when the watcher has not noticed that Command is down: macOS is not showing it the keyboard.
+    /// false when macOS is not showing the watcher the keyboard: Command is down and it has not noticed, or the
+    /// system has counted modifier keys and it has heard none of them. (macOS can hand out a tap and then show
+    /// it nothing, when the permission is not the one it wants.)
     public func check() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !stopped, loop != nil else { return true }
@@ -219,6 +232,15 @@ public final class KeyEventTap: @unchecked Sendable {
             if router.commandIsDown { _ = router.handle(.flagsChanged, keyCode: 0, flags: 0, decide: { false }) }
             tidy()
             setKeys()
+        }
+        // Only where the taps sit at the keyboard's own entry point do the two counts speak of the same events.
+        guard placement == .system else { return true }
+        let counted = Self.modifierEvents
+        if heard != heardBefore {
+            heardBefore = heard
+            countedThen = counted
+        } else if counted &- countedThen >= Self.unheardLimit {
+            return false
         }
         return true
     }
@@ -266,10 +288,12 @@ public final class KeyEventTap: @unchecked Sendable {
     /// A modifier key went down or up (the watcher). Never changes the event.
     fileprivate func watch(_ type: CGEventType, _ event: CGEvent) {
         guard type == .flagsChanged else { switchedOff(type); return }
-        guard !Self.isOurs(event) else { return }
+        let ours = Self.isOurs(event)
         let flags = event.flags.rawValue
         lock.lock(); defer { lock.unlock() }
         guard !stopped else { return }
+        heard &+= 1
+        guard !ours else { return }
         _ = router.handle(.flagsChanged, keyCode: 0, flags: flags, decide: { false })
         setKeys()
     }

@@ -24,17 +24,34 @@ enum SessionPointer {
         case chatWindow = "another window of the session app (Chat, Status) is in front"
         case elsewhere = "not on the session window"
         case otherApp = "on another app's window"
+        /// Where the menu bar is, or comes down over a session in full screen.
+        case topEdge = "at the top edge of the screen"
         /// The menu bar, a menu, the Dock, a panel, a notification.
         case covered = "on something of this Mac that lies over the session window"
         case searchOpen = "this Mac's own search is open"
         case keyboardElsewhere = "another app has the keyboard"
         case noWindow = "the session app has no session window on this desktop"
+        case ended = "the session in front has ended"
     }
 
     /// What a ScreenConnect session window's title starts with (SessionWindows uses the same test).
     static let sessionTitle = "ScreenConnect - "
     /// The apps whose panel is this Mac's own search: Spotlight up to macOS 26, Siri from macOS 27 (measured).
     static let searchOwners: Set<String> = ["Spotlight", "Siri"]
+    /// A session window's title ends in its state ("ScreenConnect - LAB-ROOM12 - Connected"). With these, nobody
+    /// is listening at the other end any more, and a shortcut sent there would just be lost. Any other state
+    /// counts as connected, so a title that says it in another way never switches the shortcuts off.
+    static let endedStates: Set<String> = ["disconnected", "stopped"]
+
+    static func hasEnded(_ sessionWindowTitle: String) -> Bool {
+        let parts = sessionWindowTitle.components(separatedBy: " - ")
+        return parts.count >= 3 && endedStates.contains(parts[parts.count - 1].lowercased())
+    }
+
+    /// A window somebody works in, as opposed to the small helper windows apps keep around.
+    private static func isOrdinary(_ w: Window) -> Bool {
+        w.layer == 0 && w.alpha > 0.01 && w.bounds.width >= 200 && w.bounds.height >= 120
+    }
 
     /// What the window list says. `windows` come front to back, the way the system lists them; `displays` are
     /// the screens' frames in the same coordinates. `client` is the session app in front, `me` is Speedy Bot.
@@ -56,7 +73,7 @@ enum SessionPointer {
         for (index, w) in visible.enumerated() where w.pid == client {
             // An ordinary window, or one that fills a display at whatever level (a session in full screen).
             let fullScreen = w.layer > 0 && fillsADisplay(w)
-            guard fullScreen || (w.layer == 0 && w.bounds.width >= 200 && w.bounds.height >= 120) else { continue }
+            guard fullScreen || isOrdinary(w) else { continue }
             if FocusProbe.isChatOrStatus(w.title) { return (.chatWindow, nil) }
             if titled, !fullScreen {
                 if w.title.isEmpty { continue }
@@ -69,7 +86,12 @@ enum SessionPointer {
         }
         guard let found else { return (.noWindow, nil) }
         let session = found.window
+        // The window stays when the session is over. The next thing anyone presses then is ⌘Tab, to get away.
+        if hasEnded(session.title) { return (.ended, nil) }
         guard session.bounds.contains(point) else { return (.elsewhere, session) }
+        // The very top of a screen is this Mac's: the menu bar is there, or comes down there over a session in
+        // full screen. It takes a moment to come down; the pointer being there is enough.
+        if displays.contains(where: { $0.contains(point) && point.y < $0.minY + 2 }) { return (.topEdge, session) }
 
         // What lies in front of it, under the pointer?
         for w in visible[..<found.index] where w.bounds.contains(point) && w.pid != me {
@@ -89,9 +111,15 @@ enum SessionPointer {
     /// The list's answer, corrected by two things the list cannot know (nil: not known in time).
     /// `keyboard`: the app that has the keyboard, by Accessibility. A launcher's panel takes it without becoming
     /// the app in front, like Spotlight. `under`: the number of the window a click at the pointer would go to.
-    static func settle(_ located: (place: Place, session: Window?), client: pid_t, keyboard: pid_t?, under: Int?, in windows: [Window]) -> Place {
+    static func settle(_ located: (place: Place, session: Window?), client: pid_t, keyboard: pid_t?, under: Int?, in windows: [Window], me: pid_t = 0) -> Place {
         guard located.place == .session, let session = located.session else { return located.place }
-        if let keyboard, keyboard > 0, keyboard != client { return .keyboardElsewhere }
+        if let keyboard, keyboard > 0 {
+            if keyboard != client { return .keyboardElsewhere }
+        } else if let front = windows.first(where: { isOrdinary($0) && $0.pid != me }), front.pid != client {
+            // Accessibility did not say in time. Then the window in front of all the others has to be the session
+            // app's: the taps are removed when another app comes forward, but only once the main thread hears of it.
+            return .keyboardElsewhere
+        }
         if let under, under != 0, under != Int(session.id) {
             // Another window of the session app (its toolbar strip in full screen, a helper window) still counts
             // as the session. Anything else, also a window that is too new to be in the list, is this Mac's.
@@ -209,7 +237,7 @@ enum SessionPointer {
         }
         let owner = keyboard.wait(until: deadline) ?? nil
         let number = under.wait(until: deadline)
-        let place = settle(located, client: client, keyboard: owner, under: number, in: windows)
+        let place = settle(located, client: client, keyboard: owner, under: number, in: windows, me: getpid())
         var keyboardText = "not known"
         if let owner { keyboardText = owner == client ? "the session app" : "pid \(owner)" }
         var underText = "not known"
