@@ -395,7 +395,11 @@ public final class KeyEventTap: @unchecked Sendable {
         }
         if verdict != .pass { trace?(keyCode, kind == .keyDown, verdict) }
         if late, kind == .keyDown, router.isShortcut(keyCode: keyCode, flags: flags) {
-            SpeedyShared.log.notice("session shortcuts: a key press reached Speedy Bot too late to be sent to the session safely; this hold of Command stays on this Mac")
+            if verdict == .pass {
+                SpeedyShared.log.notice("session shortcuts: a key press reached Speedy Bot too late to be sent to the session safely; this hold of Command stays on this Mac")
+            } else if !isRepeat {
+                SpeedyShared.log.notice("session shortcuts: a key press reached Speedy Bot too late to be sent to the session safely; the session has this hold of Command, so the press was dropped")
+            }
         }
         if !router.commandIsDown { tidy() }
         setKeys()

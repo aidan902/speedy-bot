@@ -51,6 +51,8 @@ public struct SessionKeyRouter: Sendable {
     /// Keys that, with Command, act on the session app itself and never reach the remote: its own Quit and Hide.
     /// Once a hold belongs to the session they are swallowed. In the remote machine's app switcher, Q and H mean
     /// "quit / hide the app I picked"; left alone they would quit or hide the session app on this Mac instead.
+    /// Whatever else is held with Command makes no difference: with Shift still down from stepping backwards,
+    /// Q would be this Mac's Log Out.
     public var guarded: Set<UInt16>
     /// Command is down, as far as the events seen so far say.
     public private(set) var commandIsDown = false
@@ -102,8 +104,18 @@ public struct SessionKeyRouter: Sendable {
             // A held key repeats. It counts once: the remote machine would take every repeat for a new press.
             if isRepeat, redirected.contains(keyCode) || swallowed.contains(keyCode) { return .swallow }
             if isShortcut(keyCode: keyCode, flags: flags) {
-                // Too late to be sure this Mac has not acted on it: the rest of the hold is this Mac's.
-                if late { remote = false; return .pass }
+                if late {
+                    // Too late to be sure this Mac has not acted on it. In a hold the session already has, the
+                    // press goes nowhere: passed on, it would open this Mac's switcher over the remote one for
+                    // certain. Any other hold is this Mac's from here on.
+                    if remote == true {
+                        // Kept, so that its release goes nowhere either. Not a repeat: that press was let through.
+                        if !isRepeat, !redirected.contains(keyCode) { swallowed.insert(keyCode) }
+                        return .swallow
+                    }
+                    remote = false
+                    return .pass
+                }
                 if isRepeat {
                     // Down since before Command was (Space held, then Command): not a press of the shortcut.
                     if remote == true { return .swallow }
@@ -115,8 +127,10 @@ public struct SessionKeyRouter: Sendable {
                 redirected.insert(keyCode)
                 return .redirect
             }
-            if remote == true, modifiers == Self.command, guarded.contains(keyCode) {
-                swallowed.insert(keyCode)
+            if remote == true, modifiers & Self.command != 0, guarded.contains(keyCode) {
+                // A repeat of a press that was let through before the session had the hold is dropped as well,
+                // but not kept: the release of that press has to follow it.
+                if !isRepeat { swallowed.insert(keyCode) }
                 return .swallow
             }
             // A screenshot has just been started on this Mac. The keys that follow in this hold are part of it,

@@ -87,6 +87,14 @@ final class AppState: ObservableObject {
         default: return "⌘Space and ⌘Tab"
         }
     }
+    /// What the switch does, in a sentence, for the shortcuts that are ticked.
+    var sessionShortcutsDetail: String {
+        switch (sessionSpotlight, sessionAppSwitcher) {
+        case (true, false): return "With the pointer over a remote session, ⌘Space goes to the remote machine: on a Mac, Spotlight opens there, not here. With the pointer anywhere else it works on this Mac as always."
+        case (false, true): return "With the pointer over a remote session, ⌘Tab goes to the remote machine: on a Mac, the app switcher opens there, not here. With the pointer anywhere else it works on this Mac as always."
+        default: return "With the pointer over a remote session, these go to the remote machine: on a Mac, Spotlight and the app switcher open there, not here. With the pointer anywhere else they work on this Mac as always."
+        }
+    }
     /// Install new versions automatically, and whether beta versions count as new versions.
     @Published var autoUpdate: Bool { didSet { changed(SpeedyShared.autoUpdateKey, autoUpdate) } }
     @Published var betaUpdates: Bool { didSet { changed(SpeedyShared.betaUpdatesKey, betaUpdates) } }

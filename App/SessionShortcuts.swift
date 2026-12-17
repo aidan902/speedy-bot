@@ -10,8 +10,6 @@ enum SessionPointer {
         var pid: pid_t
         /// The owning app's name, as the window list gives it (in the language this Mac is set to).
         var owner = ""
-        /// The file name of the program behind it. Only looked up for big windows above the ordinary level.
-        var program = ""
         var layer = 0
         var alpha = 1.0
         /// CG global coordinates, like the pointer: origin at the top left of the primary display.
@@ -31,7 +29,6 @@ enum SessionPointer {
         /// The menu bar, a menu, the Dock, a panel, a notification.
         case covered = "on something of this Mac that lies over the session window"
         case searchOpen = "this Mac's own search is open"
-        case screenshot = "a screenshot is being taken on this Mac"
         case keyboardElsewhere = "another app has the keyboard"
         case noWindow = "the session app has no session window on this desktop"
         case ended = "the session in front has ended"
@@ -46,24 +43,17 @@ enum SessionPointer {
     /// counts as connected, so a title that says it in another way never switches the shortcuts off.
     static let endedStates: Set<String> = ["disconnected", "stopped"]
 
-    /// The programs behind macOS's own screenshots (⇧⌘3, 4 and 5): the tool itself, and what draws its crosshair
-    /// and its bar. The window list names the second one "Screenshot" in English (measured on macOS 15 to 27).
-    static let screenshotPrograms: Set<String> = ["screencaptureui", "screencapture"]
-    static let screenshotOwners: Set<String> = ["Screenshot", "screencaptureui", "screencapture"]
     /// The level of the pointer's own picture, when the system draws it as a window. Such a window is under the
     /// pointer wherever that goes (measured on macOS 15, 26 and 27: "Window Server", 17 × 23 or 32 × 32).
     static let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
 
-    /// What `locate` found: the place, the session window when the app in front has one that is still connected,
-    /// and the window that made the place this Mac's (for the log).
+    /// What `locate` found: the place; the session window, when the pointer was looked for on it (not when the
+    /// search is open, a Chat window is in front, or the session has ended or has no window); and the window
+    /// that made the place this Mac's (for the log).
     struct Located: Sendable {
         var place: Place
         var session: Window?
         var cause: Window?
-    }
-
-    private static func isScreenshotTool(_ w: Window) -> Bool {
-        screenshotPrograms.contains(w.program) || screenshotOwners.contains(w.owner)
     }
 
     /// A window, for the log: whose it is, how high up and how big. Never its title.
@@ -92,13 +82,6 @@ enum SessionPointer {
         if let panel = visible.first(where: { searchOwners.contains($0.owner) && $0.pid != client && $0.layer > 0 && $0.bounds.height > 40 }) {
             return Located(place: .searchOpen, cause: panel)
         }
-        // A screenshot is being taken (the crosshair of ⇧⌘4, the bar of ⇧⌘5): the tool lays a window over the whole
-        // screen, and the pointer and the keys are its own until it is done. Space then means "pick a window".
-        // (The small picture it leaves in the corner afterwards is not that.)
-        if let overlay = visible.first(where: { $0.layer > 0 && $0.pid != client && isScreenshotTool($0) && fillsADisplay($0) }) {
-            return Located(place: .screenshot, cause: overlay)
-        }
-
         // The session app's frontmost real window is the one with the keyboard. Like SessionWindows: when the
         // titles can be read, a session window is one called "ScreenConnect - …" and the app's untitled helper
         // windows are skipped; when they cannot (no Screen Recording permission), the size has to do.
@@ -133,7 +116,9 @@ enum SessionPointer {
             if w.layer >= cursorLevel { continue }
             if w.layer > 0 {
                 // A window that spans a whole display is see-through: the Dock keeps one at all times, and
-                // screen-sharing and recording tools add their own. The list cannot say where such a window has
+                // screen-sharing and recording tools add their own. So does the screenshot tool, and its window
+                // stays for seconds after a screenshot is over (measured on macOS 15, 26 and 27), so it says
+                // nothing about a screenshot being under way. The list cannot say where such a window has
                 // anything in it; `settle` asks the system which window is really under the pointer.
                 if fillsADisplay(w) { continue }
                 return Located(place: .covered, session: session, cause: w)
@@ -170,34 +155,14 @@ enum SessionPointer {
     /// The windows on screen (this desktop), front to back.
     static func windowsOnScreen() -> [Window] {
         guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
-        var programs: [pid_t: String] = [:]
         return raw.compactMap { d in
             guard let pid = d[kCGWindowOwnerPID as String] as? pid_t, let layer = d[kCGWindowLayer as String] as? Int,
                   let bd = d[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { return nil }
-            // Only the screenshot tool is told by its program (its name in the list is translated), and what
-            // matters of it covers a whole screen. Every Mac has a handful of windows this big up there.
-            var program = ""
-            if layer > 0, r.width >= 600, r.height >= 400 {
-                if let known = programs[pid] {
-                    program = known
-                } else {
-                    program = Self.program(of: pid)
-                    programs[pid] = program
-                }
-            }
             return Window(id: (d[kCGWindowNumber as String] as? CGWindowID) ?? 0, pid: pid,
-                          owner: d[kCGWindowOwnerName as String] as? String ?? "", program: program, layer: layer,
+                          owner: d[kCGWindowOwnerName as String] as? String ?? "", layer: layer,
                           alpha: d[kCGWindowAlpha as String] as? Double ?? 1, bounds: r,
                           title: d[kCGWindowName as String] as? String ?? "")
         }
-    }
-
-    /// The file name of the program a process runs ("" when the system does not say).
-    static func program(of pid: pid_t) -> String {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return "" }
-        let path = buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        return (path as NSString).lastPathComponent
     }
 
     /// The screens' frames, in the coordinates the pointer and the window list use.
@@ -347,6 +312,8 @@ final class SessionShortcutsController {
     private var paused = false
     private var tap: KeyEventTap?
     private var client: pid_t = 0
+    /// The keys the taps in use hold back as the session app's own Quit and Hide.
+    private var guarded: Set<UInt16> = []
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     /// macOS refused the taps. Not asked again until the app in front, the permission or the switch changes.
     private var refused = false
@@ -400,6 +367,10 @@ final class SessionShortcutsController {
             observers.append((system, system.addObserver(forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.permissionMayHaveChanged() }
             }))
+            // Posted when the tech switches keyboard layout: Q and H may sit on other keys now.
+            observers.append((system, system.addObserver(forName: Notification.Name("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.layoutMayHaveChanged() }
+            }))
         }
         sync()
     }
@@ -418,6 +389,14 @@ final class SessionShortcutsController {
         refused = false
         gaveUp = false
         switchOffs = []
+        sync()
+    }
+
+    /// The taps were told which keys are Quit and Hide when they were made. If those keys have moved, the taps are
+    /// made anew: held back on the wrong key, ⌘Q in the remote's app switcher would quit the session app here.
+    private func layoutMayHaveChanged() {
+        guard tap != nil, Self.guardedKeys() != guarded else { return }
+        remove()
         sync()
     }
 
@@ -460,7 +439,8 @@ final class SessionShortcutsController {
             guard !refused, !gaveUp else { show(nil); return }
             made += 1
             let number = made
-            let new = KeyEventTap(client: front.processIdentifier, shortcuts: shortcuts, guarded: Self.guardedKeys(), delivery: Self.delivery,
+            let keys = Self.guardedKeys()
+            let new = KeyEventTap(client: front.processIdentifier, shortcuts: shortcuts, guarded: keys, delivery: Self.delivery,
                                   decide: { client, keyCode in SessionPointer.shortcutBelongsToSession(client: client, keyCode: keyCode) },
                                   report: { [weak self] why in
                                       DispatchQueue.main.async { [weak self] in
@@ -475,6 +455,7 @@ final class SessionShortcutsController {
             }
             tap = new
             client = front.processIdentifier
+            guarded = keys
             unheard = 0
             problem = nil
             show("watching for the shortcuts (\(placement.rawValue)\(new.watcherOnlyListens ? "" : "; the watcher is an active tap"))")

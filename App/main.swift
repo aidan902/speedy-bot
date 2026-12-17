@@ -321,6 +321,11 @@ if CommandLine.arguments.contains("--selftest") {
         expect("held through a remote hold", route([down(space, 0), cmdDown, down(tab, cmd), down(space, cmd, repeats: true), up(space, cmd), up(tab, cmd), cmdUp], over: [true]), "--Rx-R- asked=1 down=[]")
         // A press that arrives too late to be sure this Mac has not acted on it stays here, with the rest of the hold.
         expect("late", route([cmdDown, down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "------ asked=0 down=[]")
+        // In a hold the session already has, a late press goes nowhere (passed on, this Mac's switcher would open
+        // over the remote one), and the hold stays the session's.
+        expect("late in the session's hold", route([cmdDown, down(tab, cmd), up(tab, cmd), down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-RRxxRR- asked=1 down=[]")
+        expect("a late repeat of a key that was down before the session's hold", route([down(space, 0), cmdDown, down(tab, cmd), down(space, cmd, repeats: true, late: true), up(space, cmd), up(tab, cmd), cmdUp], over: [true]), "--Rx-R- asked=1 down=[]")
+        expect("late, with the same key still held for the session", route([cmdDown, down(tab, cmd), down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-RxRRR- asked=1 down=[]")
         // A shortcut key is let go and nobody saw it go down in this hold: its press came in the same instant as
         // Command, before the keys were being watched, and this Mac acted on it. The rest of that hold stays here
         // without asking; the next hold is asked about again.
@@ -338,7 +343,10 @@ if CommandLine.arguments.contains("--selftest") {
         // The session app's own ⌘Q and ⌘H: held back while the session has the hold, untouched otherwise.
         expect("quit and hide held back", route([cmdDown, down(q, cmd), up(q, cmd), down(tab, cmd), down(q, cmd), down(q, cmd, repeats: true), up(q, cmd), down(h, cmd), up(h, cmd), up(tab, cmd), cmdUp], over: [true], guarded: [q, h]), "---RxxxxxR- asked=1 down=[]")
         expect("not on this Mac's hold", route([cmdDown, down(tab, cmd), down(q, cmd), up(q, cmd), up(tab, cmd), cmdUp], over: [false], guarded: [q, h]), "------ asked=1 down=[]")
-        expect("not with other modifiers", route([cmdDown, down(tab, cmd), mods(cmd | shift), down(q, cmd | shift), up(q, cmd | shift), mods(cmd), up(tab, cmd), cmdUp], over: [true], guarded: [q]), "-R----R- asked=1 down=[]")
+        // Also with Shift still down from stepping backwards (⇧⌘Q is this Mac's Log Out), or anything else held.
+        expect("held back with other modifiers too", route([cmdDown, down(tab, cmd), mods(cmd | shift), down(q, cmd | shift), up(q, cmd | shift), mods(cmd | opt), down(h, cmd | opt), up(h, cmd | opt), mods(cmd), up(tab, cmd), cmdUp], over: [true], guarded: [q, h]), "-R-xx-xx-R- asked=1 down=[]")
+        // A press that was let through before the session had the hold: its repeats are dropped, its release follows it.
+        expect("a repeat of a press that was let through", route([cmdDown, down(h, cmd), down(tab, cmd), down(h, cmd, repeats: true), up(h, cmd), up(tab, cmd), cmdUp], over: [true], guarded: [q, h]), "--Rx-R- asked=1 down=[]")
         // Nothing else is touched: other keys, plain Tab and Space, the same keys with other modifiers (⌃Space is the
         // Password key), and only the shortcuts that are switched on.
         expect("other keys", route([cmdDown, down(q, cmd), up(q, cmd), down(tab, cmd), down(q, cmd), up(q, cmd), up(tab, cmd), cmdUp], over: [true]), "---R--R- asked=1 down=[]")
@@ -455,15 +463,14 @@ if CommandLine.arguments.contains("--selftest") {
         expect("the pointer's level is above all others", String(SessionPointer.cursorLevel >= 2_000_000_000), "true")
         expect("the pointer's own picture", spot(500, 500, [cursor] + desk + [session]), "session")
         expect("a menu under the pointer's picture", spot(500, 500, [cursor, menu] + desk + [session]), "covered")
-        // A screenshot under way (⇧⌘4, ⇧⌘5): the tool's window lies over the whole screen, under whatever name this
-        // Mac's language gives it. The small picture it leaves in the corner is only in the way where it is.
+        // The screenshot tool (⇧⌘4, ⇧⌘5) lays a window over the whole screen, and leaves it there for seconds after
+        // the screenshot is over (measured on macOS 15, 26 and 27). The list cannot tell the two apart, so that
+        // window counts for nothing, like the Dock's. The small picture in the corner is only in the way where it is.
         let overlay = W(id: 27, pid: 8, owner: "Screenshot", layer: 24, bounds: screen)
-        expect("a screenshot under way", "\(spot(500, 500, [overlay] + desk + [session])) \(spot(50, 500, [overlay] + desk + [session])) (\(cause(500, 500, [overlay] + desk + [session])))", "screenshot screenshot (Screenshot, level 24, 1728 × 1117)")
-        expect("a screenshot under way, in another language", spot(500, 500, [W(id: 27, pid: 8, owner: "Bildschirmfoto", program: "screencaptureui", layer: 24, bounds: screen)] + desk + [session]), "screenshot")
-        expect("the screenshot tool's own shield (macOS 27)", spot(500, 500, [W(id: 28, pid: 10, owner: "screencapture", program: "screencapture", layer: 1498, bounds: screen, title: "touchshield")] + desk + [session]), "screenshot")
+        expect("the screenshot tool's window, during a screenshot or left over from one", "\(spot(500, 500, [overlay] + desk + [session])) \(spot(50, 500, [overlay] + desk + [session]))", "session elsewhere")
         let thumbnail = W(id: 29, pid: 8, owner: "Screenshot", layer: 24, bounds: CGRect(x: 1080, y: 760, width: 200, height: 130))
         expect("the corner picture afterwards", "\(spot(500, 500, [thumbnail] + desk + [session])) \(spot(1100, 800, [thumbnail] + desk + [session]))", "session covered")
-        expect("another program's window over the whole screen is not a screenshot", spot(500, 500, [W(id: 30, pid: 11, owner: "Zoom", program: "zoom.us", layer: 25, bounds: screen)] + desk + [session]), "session")
+        expect("another program's window over the whole screen", spot(500, 500, [W(id: 30, pid: 11, owner: "Zoom", layer: 25, bounds: screen)] + desk + [session]), "session")
         // This Mac's search is open: Spotlight up to macOS 26, Siri on macOS 27. Its icon in the menu bar is not that.
         expect("Spotlight open", spot(500, 500, [W(id: 24, pid: 4, owner: "Spotlight", layer: 23, bounds: CGRect(x: 564, y: 220, width: 600, height: 365))] + desk + [session]), "searchOpen")
         expect("Siri's search open", spot(500, 500, [W(id: 25, pid: 6, owner: "Siri", layer: 23, bounds: CGRect(x: 544, y: 220, width: 640, height: 57))] + desk + [session]), "searchOpen")
@@ -496,6 +503,13 @@ if CommandLine.arguments.contains("--selftest") {
         expect("never upgrades", "\(SessionPointer.settle(found(50, 500, list), client: 7, keyboard: 7, under: 70, in: list))", "elsewhere")
         let withCursor = [cursor] + list
         expect("the pointer's own picture is what a click would reach", "\(SessionPointer.settle(found(500, 500, withCursor), client: 7, keyboard: 7, under: 26, in: withCursor))", "session")
+        // While a screenshot is being picked on macOS 27, the tool's shield is what a click would reach (measured:
+        // "screencapture", level 1498, over the whole screen). Once the screenshot is over, the session window is.
+        let picking = [W(id: 28, pid: 10, owner: "screencapture", layer: 1498, bounds: screen, title: "touchshield"), overlay] + list
+        let leftOver = [overlay] + list
+        expect("a screenshot being picked, and one that is over, by what a click would reach",
+               "\(found(500, 500, picking).place) \(SessionPointer.settle(found(500, 500, picking), client: 7, keyboard: 7, under: 28, in: picking)) \(SessionPointer.settle(found(500, 500, leftOver), client: 7, keyboard: 7, under: 70, in: leftOver))",
+               "session covered session")
         // When Accessibility does not say who has the keyboard, the window in front of all the others has to be the
         // session app's. (Another app came forward and the taps have not been told yet.) Speedy Bot's own do not count.
         let behind = desk + [other, session]

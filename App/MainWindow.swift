@@ -89,7 +89,7 @@ struct MainView: View {
 
                 Divider().padding(.leading, inset)
                 FeatureRow(symbol: "command", title: "Send \(state.sessionShortcutsLabel) to the ScreenConnect session",
-                           detail: "With the pointer over a remote session, these go to the remote machine: on a Mac, Spotlight and the app switcher open there, not here. With the pointer anywhere else they work on this Mac as always.",
+                           detail: state.sessionShortcutsDetail,
                            isOn: $state.sessionShortcuts)
                 if state.sessionShortcuts { sessionShortcutOptions }
 
