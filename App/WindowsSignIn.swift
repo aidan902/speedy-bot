@@ -143,7 +143,9 @@ enum PickMemory {
     static func machine(fromTitle title: String) -> String? {
         var parts = title.components(separatedBy: " - ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if let first = parts.first?.lowercased(), first == "screenconnect" || first == "connectwise control" { parts.removeFirst() }
-        if let last = parts.last?.lowercased(), ["connected", "connecting", "reconnecting", "disconnected"].contains(last) { parts.removeLast() }
+        // The session's state ends the title: Connected, Disconnected, "Waiting for your guest…" and the like.
+        if parts.count > 1, let last = parts.last?.lowercased(),
+           ["connected", "connecting", "reconnecting", "disconnected", "stopped"].contains(last) || last.hasPrefix("waiting") { parts.removeLast() }
         let name = parts.joined(separator: " - ").uppercased()
         return name.isEmpty ? nil : name
     }

@@ -666,6 +666,7 @@ if CommandLine.arguments.contains("--selftest") {
     expect("⌘Tab switcher: ⇧Tab goes back", win(kVK_Tab, cmdBit | shiftBit, switching: true), "Alt+Shift+Tab")
     expect("⌘Esc outside the switcher", win(53, cmdBit), "Ctrl+Esc")
     expect("machine", PickMemory.machine(fromTitle: "ScreenConnect - LAB-ROOM12 - Connected") ?? "nil", "LAB-ROOM12")
+    expect("machine while waiting", PickMemory.machine(fromTitle: "ScreenConnect - LAB-ROOM12 - Waiting for your guest...") ?? "nil", "LAB-ROOM12")
     expect("name start", [PickMemory.prefix(of: "LAB-ROOM12") ?? "nil", PickMemory.prefix(of: "DESKTOP-4F2K9") ?? "nil", PickMemory.prefix(of: "FRONTDESK") ?? "nil"].joined(separator: " "), "LAB nil nil")
     let picks = ["LAB-LOBBY": PickMemory.Pick(id: "lobby", at: 1), "LAB-GYM": PickMemory.Pick(id: "gym", at: 2), "ABC-1": PickMemory.Pick(id: "abc", at: 3)]
     expect("same machine", PickMemory.choose(from: picks, machine: "LAB-LOBBY")?.id ?? "nil", "lobby")
