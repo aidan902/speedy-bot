@@ -1,0 +1,94 @@
+# TEMPORARY: checks the ⌘Space / ⌘Tab change on real Macs while it is being written. Not part of the app.
+# Builds the app with Xcode (it cannot be compiled where the change was written), and measures on macOS 15, 26
+# and 27 what the change rests on. To be removed again before the pull request is ready.
+name: Session shortcuts check (temporary)
+
+on:
+  push:
+    branches: ["claude/friendly-edison-9m2ndi"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-shortcuts-check-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and self-test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Get the code
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Tools
+        run: |
+          sw_vers
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+      - name: Build (ad hoc) and run the app's self-test
+        run: |
+          status=0
+          SPEEDYBOT_BUILD_DIR="$RUNNER_TEMP/build" scripts/build.sh --adhoc 2>&1 | tee "$RUNNER_TEMP/build.txt" || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -E ' error: |^FAIL |error: ' "$RUNNER_TEMP/build.txt" | sort -u | head -9 | while IFS= read -r line; do echo "::error::${line}"; done
+            tail -n 3 "$RUNNER_TEMP/build.txt" | tr '\n' ' ' | sed 's/^/::error::last lines: /'; echo
+          else
+            echo "::notice title=build and self-test::$(tail -n 2 "$RUNNER_TEMP/build.txt" | tr '\n' ' ')"
+          fi
+          exit "$status"
+
+  mechanism:
+    name: Measurements on real macOS (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Get the code
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Build the check
+        run: |
+          sw_vers
+          swiftc --version
+          out="$RUNNER_TEMP/check"
+          mkdir -p "$out"
+          status=0
+          swiftc -swift-version 5 -o "$out/measure" .github/session-shortcuts-check/*.swift 2>&1 | tee "$out/build.txt" || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -E 'error' "$out/build.txt" | head -9 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
+          exit "$status"
+      - name: Measure
+        run: |
+          out="$RUNNER_TEMP/check"
+          status=0
+          "$out/measure" driver 2>&1 | tee "$out/measure.txt" || status=$?
+          grep '^NOTICE ' "$out/measure.txt" | head -10 | while IFS= read -r line; do
+            rest="${line#NOTICE }"
+            echo "::notice title=${rest%% :: *}::${rest#* :: }"
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the check ended with status ${status}: $(tail -n 2 "$out/measure.txt" | tr '\n' ' ')"
+          fi
+          exit "$status"
