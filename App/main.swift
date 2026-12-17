@@ -610,6 +610,11 @@ if CommandLine.arguments.contains("--selftest") {
     expect("local account", [WindowsPrompt.localAccount("LocalAdmin"), WindowsPrompt.localAccount("CORP\\jsmith"), WindowsPrompt.localAccount("a@b.com")].joined(separator: " "), ".\\LocalAdmin CORP\\jsmith a@b.com")
     expect("sign straight in", String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "LocalAdmin", password: "pw")), String(describing: WindowsPrompt.Typing.text(".\\LocalAdmin\tpw\n")))
     expect("no user name, no typing", String(String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "", password: "pw")).hasPrefix("refuse")), "true")
+    // The panel's buttons: Password, Username, Username + Password unless the tech moves them.
+    expect("button order", PickKind.defaultOrder.map(\.title).joined(separator: " | "), "Password | Username | Username + Password")
+    expect("move a button left", PickKind.moved(.userAndPassword, by: -1, in: PickKind.defaultOrder).map(\.rawValue).joined(separator: " "), "passwordOnly userAndPassword userOnly")
+    expect("cannot move past the end", PickKind.moved(.passwordOnly, by: -1, in: PickKind.defaultOrder).map(\.rawValue).joined(separator: " "), "passwordOnly userOnly userAndPassword")
+    expect("a stored order missing one is completed", PickKind.complete([.userOnly]).map(\.rawValue).joined(separator: " "), "userOnly passwordOnly userAndPassword")
     // The box's buttons: what each one types, on a Windows screen and elsewhere.
     func typed(_ kind: PickKind, _ prompt: WindowsPrompt?) -> String {
         switch kind.text(username: "u", password: "p", prompt: prompt) { case .text(let t): return t.debugDescription; case .refuse: return "refused" }
@@ -679,7 +684,7 @@ if CommandLine.arguments.contains("--selftest") {
     expect("recent picks first when nothing else says", lately.items.map(\.id).joined() + " \(lately.matched)", "321 false")
     let screenArea = NSRect(x: 0, y: 0, width: 3440, height: 1410)
     let sessionWindow = NSRect(x: 0, y: 264, width: 1924, height: 1146)
-    let panelSize = PasswordPicker.panelSize(beside: sessionWindow, visible: screenArea)
+    let panelSize = PasswordPicker.panelSize(beside: sessionWindow, visible: screenArea, width: PasswordPicker.panelWidth)
     expect("panel as tall as the session window", "\(Int(panelSize.width))x\(Int(panelSize.height))", "\(Int(PasswordPicker.panelWidth))x1146")
     let shown = PasswordPicker.origin(beside: sessionWindow, size: panelSize, visible: screenArea)
     expect("panel right of the session, level with it", "\(Int(shown.x)) \(Int(shown.y))", "1930 264")

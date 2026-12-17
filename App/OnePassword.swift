@@ -418,6 +418,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         @Published var note: String?
         /// What one press does on the Windows screen showing in the session (sign-in, admin prompt, lock screen).
         @Published var windowsNote: String?
+        /// The three buttons, left to right (right-click one to move it; also in Settings).
+        @Published var buttons: [PickKind] = PickKind.buttonOrder
         /// Typed keys go into the search (false: they go to the app in front, e.g. after 1Password's Touch ID prompt).
         @Published var hasKeyboard = true
         /// Where the pick is typed, in the caption ("ScreenConnect - Front Desk - Connected", "portal.fm.example.com on this Mac").
@@ -506,10 +508,11 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 if area > most { most = area; screen = candidate }
             }
         }
-        let size = Self.panelSize(beside: over, visible: screen?.visibleFrame)
+        let size = Self.panelSize(beside: over, visible: screen?.visibleFrame, width: Self.savedWidth)
         let panel = KeyPanel(contentRect: NSRect(origin: .zero, size: size),
-                             styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "1Password"
+        panel.contentMinSize = NSSize(width: 420, height: 300)
         panel.titlebarAppearsTransparent = true
         panel.titleVisibility = .hidden
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { panel.standardWindowButton(button)?.isHidden = true }
@@ -654,15 +657,27 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         return panel?.windowNumber ?? 0
     }
 
-    /// The panel's width, and its height when there is no window to match.
+    /// The panel's width until the tech drags it to another (then that one), and its height when there is no
+    /// window to match.
     static let panelWidth: CGFloat = 760
     static let panelHeight: CGFloat = 640
+    private static let widthKey = "passwordPanelWidth"
+    static var savedWidth: CGFloat {
+        let w = SpeedyShared.defaults.double(forKey: widthKey)
+        return w >= 420 ? CGFloat(w) : panelWidth
+    }
 
     /// As tall as the window it types into (the list scrolls when it is longer), never taller than the screen.
-    static func panelSize(beside frame: NSRect?, visible: NSRect?) -> NSSize {
+    static func panelSize(beside frame: NSRect?, visible: NSRect?, width: CGFloat = panelWidth) -> NSSize {
         var height = frame?.height ?? panelHeight
         if let visible { height = min(height, visible.height) }
-        return NSSize(width: panelWidth, height: max(height, 360))
+        return NSSize(width: max(420, width), height: max(height, 360))
+    }
+
+    /// The tech dragged the panel to another width: kept for next time.
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let panel else { return }
+        SpeedyShared.defaults.set(Double(panel.frame.width), forKey: Self.widthKey)
     }
 
     /// Where the panel goes: against the right side of the window it types into, level with its top; with no room
@@ -808,21 +823,26 @@ private struct PasswordPickerView: View {
             } else if model.shown.isEmpty {
                 Text("Nothing in 1Password matches").font(.system(size: 16)).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 3) {
-                            ForEach(Array(model.shown.enumerated()), id: \.element.id) { index, item in
-                                if index == 0 {
-                                    header(model.query.isEmpty ? "SUGGESTED FOR \(placeName.uppercased())" : "\(model.shown.count) FOUND")
-                                } else if index == PasswordPicker.Model.suggestedRows, model.query.isEmpty {
-                                    header("ALL LOGINS").padding(.top, 10)
+                GeometryReader { viewport in
+                    ScrollViewReader { proxy in
+                        // Sideways too: dragged narrower than a row, the panel scrolls rather than squeezing it.
+                        ScrollView([.vertical, .horizontal]) {
+                            LazyVStack(alignment: .leading, spacing: 3) {
+                                ForEach(Array(model.shown.enumerated()), id: \.element.id) { index, item in
+                                    if index == 0 {
+                                        header(model.query.isEmpty ? "SUGGESTED FOR \(placeName.uppercased())" : "\(model.shown.count) FOUND")
+                                    } else if index == PasswordPicker.Model.suggestedRows, model.query.isEmpty {
+                                        header("ALL LOGINS").padding(.top, 10)
+                                    }
+                                    row(item, number: index < PasswordPicker.Model.suggestedRows ? index + 1 : nil).id(item.id)
                                 }
-                                row(item, number: index < PasswordPicker.Model.suggestedRows ? index + 1 : nil).id(item.id)
                             }
+                            .padding(.trailing, 4)
+                            // Less the vertical scroll bar's room, so a sideways bar only shows when a row does not fit.
+                            .frame(width: max(Self.rowWidth, viewport.size.width - 18), alignment: .leading)
                         }
-                        .padding(.trailing, 4)
+                        .onChange(of: model.selection) { id in if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } } }
                     }
-                    .onChange(of: model.selection) { id in if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } } }
                 }
             }
             Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ⌥ adds the username.  Esc closes.")
@@ -852,9 +872,16 @@ private struct PasswordPickerView: View {
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(selected ? 0.6 : 0), lineWidth: 1))
     }
 
+    /// The narrowest a row is drawn: the three buttons, the number, the tile and room for a title.
+    static let rowWidth: CGFloat = 640
+
     private func row(_ item: OnePassword.Item, number: Int?) -> some View {
         let selected = item.id == model.selection
         return HStack(spacing: 12) {
+            // The buttons come first, nearest the session, in the tech's order.
+            HStack(spacing: 6) {
+                ForEach(model.buttons, id: \.self) { kind in action(kind, item, selected) }
+            }
             Text(number.map(String.init) ?? "").font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).frame(width: 14)
             tile(item, selected: selected)
@@ -865,11 +892,6 @@ private struct PasswordPickerView: View {
                     .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
             }
             Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                action("Username + Password", "Type the username, Tab, then the password", selected) { pick(item, .userAndPassword) }
-                action("Password", "Type the password", selected) { pick(item, .passwordOnly) }
-                action("Username", "Type the username", selected) { pick(item, .userOnly) }
-            }
         }
         .padding(.horizontal, 10).frame(height: 60)
         .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Color.accentColor : (hovered == item.id ? Color.primary.opacity(0.07) : .clear)))
@@ -880,14 +902,24 @@ private struct PasswordPickerView: View {
         .help("Click to type it" + (model.windowsNote == nil ? " (the password)" : " the way the Windows screen asks"))
     }
 
-    private func action(_ title: String, _ help: String, _ onBlue: Bool, run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+    private func action(_ kind: PickKind, _ item: OnePassword.Item, _ onBlue: Bool) -> some View {
+        let at = model.buttons.firstIndex(of: kind) ?? 0
+        return Button { pick(item, kind) } label: {
+            Text(kind.title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
                 .padding(.horizontal, 10).frame(height: 30)
                 .foregroundStyle(onBlue ? Color.white : Color.primary)
                 .background(RoundedRectangle(cornerRadius: 7).fill(onBlue ? Color.white.opacity(0.22) : Color.primary.opacity(0.09)))
         }
         .buttonStyle(.plain)
-        .help(help)
+        .help(kind.help + "  (right-click to move this button)")
+        .contextMenu {
+            Button("Move Left") { move(kind, by: -1) }.disabled(at == 0)
+            Button("Move Right") { move(kind, by: 1) }.disabled(at == model.buttons.count - 1)
+        }
+    }
+
+    private func move(_ kind: PickKind, by step: Int) {
+        model.buttons = PickKind.moved(kind, by: step, in: model.buttons)
+        PickKind.buttonOrder = model.buttons
     }
 }

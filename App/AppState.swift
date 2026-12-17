@@ -147,6 +147,12 @@ final class AppState: ObservableObject {
     @Published private(set) var pasteShortcut: HotKeySpec?
     /// The tech's own shortcut for typing into a session (nil = the standard ⌘⇧V).
     @Published private(set) var typingShortcut: HotKeySpec?
+    /// The 1Password panel's three buttons, left to right.
+    @Published var passwordButtons: [PickKind] = PickKind.buttonOrder
+    func movePasswordButton(_ kind: PickKind, by step: Int) {
+        passwordButtons = PickKind.moved(kind, by: step, in: passwordButtons)
+        PickKind.buttonOrder = passwordButtons
+    }
     /// The tech's own shortcut for typing a 1Password password into a session (nil = the standard ⌃Space).
     @Published private(set) var passwordShortcut: HotKeySpec?
     /// Why screenshots are not being seen, when they are not (shown in the window).

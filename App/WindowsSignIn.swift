@@ -102,8 +102,55 @@ enum WindowsPrompt: Equatable, Sendable {
 
 /// How a pick is typed. `auto` (Return, or the Password key again): on a Windows sign-in or admin prompt whatever the
 /// screen asks for, then Enter; elsewhere the password. The others are the box's buttons (⌥Return is userAndPassword).
-enum PickKind: String, Sendable {
+enum PickKind: String, Sendable, CaseIterable {
     case auto, userAndPassword, passwordOnly, userOnly
+
+    /// The panel's buttons, in words.
+    var title: String {
+        switch self {
+        case .auto: return "Type"
+        case .userAndPassword: return "Username + Password"
+        case .passwordOnly: return "Password"
+        case .userOnly: return "Username"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .auto: return "Type it the suggested way"
+        case .userAndPassword: return "Type the username, Tab, then the password"
+        case .passwordOnly: return "Type the password"
+        case .userOnly: return "Type the username"
+        }
+    }
+
+    private static let orderKey = "passwordButtonOrder"
+    static let defaultOrder: [PickKind] = [.passwordOnly, .userOnly, .userAndPassword]
+
+    /// The order of the panel's three buttons, left to right (the tech can change it).
+    static var buttonOrder: [PickKind] {
+        get {
+            let stored = (SpeedyShared.defaults.stringArray(forKey: orderKey) ?? []).compactMap(PickKind.init(rawValue:)).filter { $0 != .auto }
+            return Self.complete(stored)
+        }
+        set { SpeedyShared.defaults.set(Self.complete(newValue).map(\.rawValue), forKey: orderKey) }
+    }
+
+    /// Each of the three exactly once: the order given, then any missing in the default order.
+    static func complete(_ order: [PickKind]) -> [PickKind] {
+        var seen = Set<PickKind>()
+        let kept = order.filter { $0 != .auto && seen.insert($0).inserted }
+        return kept + defaultOrder.filter { !kept.contains($0) }
+    }
+
+    /// `order` with `kind` moved one place left (negative `by`) or right.
+    static func moved(_ kind: PickKind, by step: Int, in order: [PickKind]) -> [PickKind] {
+        var list = complete(order)
+        guard let i = list.firstIndex(of: kind) else { return list }
+        let j = min(max(i + step, 0), list.count - 1)
+        list.swapAt(i, j)
+        return list
+    }
 
     /// What one pick types. `prompt`: the Windows screen showing in the session (nil anywhere else).
     func text(username: String, password: String, prompt: WindowsPrompt?) -> WindowsPrompt.Typing {
