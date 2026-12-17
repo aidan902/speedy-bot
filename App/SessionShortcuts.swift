@@ -64,12 +64,13 @@ enum SessionPointer {
     /// A web page kept as an app of its own (Safari's Add to Dock, an app installed from Chrome, Edge or Brave).
     /// Its name follows the page's title, so the ScreenConnect web page kept that way can pass for the session app
     /// by its name; a shortcut handed to it would do nothing anywhere.
-    static let webAppPrefixes = ["com.apple.safari.webapp.", "com.google.chrome.app.", "com.google.chrome.canary.app.",
-                                 "com.microsoft.edgemac.app.", "com.brave.browser.app.", "org.chromium.chromium.app.",
-                                 "com.vivaldi.vivaldi.app."]
+    /// A Chromium browser names such an app after itself, any channel (com.google.Chrome.beta, say), then ".app.".
+    static let webAppBrowsers = ["com.google.chrome", "com.microsoft.edgemac", "com.brave.browser", "org.chromium.chromium",
+                                 "com.vivaldi.vivaldi", "com.operasoftware.opera"]
     static func isWebApp(bundleID: String?) -> Bool {
         let id = (bundleID ?? "").lowercased()
-        return webAppPrefixes.contains { id.hasPrefix($0) }
+        if id.hasPrefix("com.apple.safari.webapp.") { return true }
+        return webAppBrowsers.contains { id.hasPrefix($0 + ".") } && id.contains(".app.")
     }
 
     /// The app in front is a session app whose session windows the shortcuts can go to.
@@ -159,9 +160,11 @@ enum SessionPointer {
         case .covered, .otherApp:
             // A window in front of the session under the pointer can be see-through there: a meeting app's frame
             // round a shared window, an overlay that lets clicks through, a ring round the pointer. The list cannot
-            // tell; what a click at the pointer would reach can. Only that answer makes such a place the session's.
+            // tell; what a click at the pointer would reach can. Only that answer makes such a place the session's:
+            // the session window, or an ordinary window of the session app that is no Chat or Status window. (The
+            // session app's own menus, pop-ups and panels sit above the ordinary windows and take clicks: in the way.)
             guard located.cause != nil, let under, under != 0,
-                  under == Int(session.id) || windows.contains(where: { Int($0.id) == under && $0.pid == client && $0.layer < cursorLevel })
+                  under == Int(session.id) || windows.contains(where: { Int($0.id) == under && $0.pid == client && $0.layer == 0 && !FocusProbe.isChatOrStatus($0.title) })
             else { return located.place }
         default:
             return located.place
@@ -515,6 +518,8 @@ final class SessionShortcutsController {
             show("left to a check run from Terminal")
             return
         }
+        // Said again below once there are taps; until then, nothing that was said of a check may linger.
+        passing = nil
         guard !paused, let front = NSWorkspace.shared.frontmostApplication, SessionPointer.isSessionApp(front) else {
             remove()
             passing = nil

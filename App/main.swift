@@ -538,19 +538,22 @@ if CommandLine.arguments.contains("--selftest") {
         expect("full screen above the windows, keyboard not known", "\(SessionPointer.settle(found(500, 500, above), client: 7, keyboard: nil, under: 78, in: above, me: 99))", "session")
         // A window in front of the session under the pointer can be see-through there: a meeting app's frame round a
         // shared window, an overlay that lets clicks through. When a click there would reach the session window (or
-        // another window of the session app), the session has the pointer; when it would reach that window, or nobody
-        // says in time, that window is in the way.
+        // an ordinary window of the session app), the session has the pointer; when it would reach that window, the
+        // session app's own menu or floating strip, or nobody says in time, that window is in the way.
         let frame = W(id: 33, pid: 12, owner: "zoom.us", layer: 3, bounds: CGRect(x: 96, y: 96, width: 1208, height: 808))
         let overlayApp = W(id: 34, pid: 13, owner: "Overlay", bounds: CGRect(x: 400, y: 400, width: 300, height: 300))
         let toolbar = W(id: 35, pid: 7, layer: 3, bounds: CGRect(x: 480, y: 480, width: 200, height: 30))
+        let ownMenu = W(id: 36, pid: 7, layer: 101, bounds: CGRect(x: 400, y: 30, width: 260, height: 600))
+        let ownHelper = W(id: 37, pid: 7, bounds: CGRect(x: 1400, y: 900, width: 100, height: 100))
         func through(_ front: W, under: Int?, keyboard: pid_t? = 7) -> String {
-            let windows = [front] + desk + [session]
+            let windows = [front] + desk + [ownHelper, session]
             return "\(found(500, 490, windows).place)>\(SessionPointer.settle(found(500, 490, windows), client: 7, keyboard: keyboard, under: under, in: windows))"
         }
         expect("a see-through window in front of the session",
                [through(frame, under: 70), through(frame, under: 33), through(frame, under: nil), through(frame, under: 70, keyboard: 12),
-                through(overlayApp, under: 70), through(overlayApp, under: 34), through(toolbar, under: 35), through(menu, under: 23)].joined(separator: " "),
-               "covered>session covered>covered covered>covered covered>keyboardElsewhere otherApp>session otherApp>otherApp covered>session covered>covered")
+                through(overlayApp, under: 70), through(overlayApp, under: 34), through(toolbar, under: 35), through(menu, under: 23),
+                through(ownMenu, under: 36), through(frame, under: 37)].joined(separator: " "),
+               "covered>session covered>covered covered>covered covered>keyboardElsewhere otherApp>session otherApp>otherApp covered>covered covered>covered covered>covered covered>session")
         expect("a place found by where the pointer is stays", "\(SessionPointer.settle(found(500, 0, [full]), client: 7, keyboard: 7, under: 76, in: [full]))", "topEdge")
         // Without the Screen Recording permission the window list has no titles; Accessibility gives the title of the
         // session app's window that has the keyboard. Only a Chat window or an ended session changes the answer.
@@ -563,7 +566,8 @@ if CommandLine.arguments.contains("--selftest") {
                "ended chatWindow session session session")
         // The ScreenConnect web page kept as an app of its own can carry the name; it is not a session app.
         expect("web pages kept as apps", ["com.apple.Safari.WebApp.5A1D0C2E-1F1B-4C0E-9C55-3E0D7A0B9A11", "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan",
-                                          "com.microsoft.edgemac.app.abc", "com.screenconnect.client.0f6b1c", ""].map { SessionPointer.isWebApp(bundleID: $0) ? "y" : "n" }.joined(), "yyynn")
+                                          "com.microsoft.edgemac.app.abc", "com.google.Chrome.beta.app.abc", "com.microsoft.edgemac.Canary.app.abc",
+                                          "com.screenconnect.client.0f6b1c", "com.google.Chrome", ""].map { SessionPointer.isWebApp(bundleID: $0) ? "y" : "n" }.joined(), "yyyyynnn")
     }
     for f in failures { print("FAIL \(f)") }
     // Shortcuts pressed in a session must not leave a bare Windows-key or Alt tap on the remote.
