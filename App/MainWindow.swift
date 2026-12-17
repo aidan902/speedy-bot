@@ -341,7 +341,16 @@ struct MainView: View {
                 ShortcutRecorder(label: state.passwordShortcutLabel,
                                  resetLabel: state.passwordShortcut == nil ? nil : HotKeySpec.defaultPasswordLabel) { state.setPasswordShortcut($0) }
             }
-            PriorityRow(title: "Panel rows", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
+            HStack(spacing: 8) {
+                PriorityRow(title: "Panel rows", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
+                if state.passwordSlots != PanelSlot.defaultOrder {
+                    Button("Reset") { state.resetPasswordSlots() }.buttonStyle(.link)
+                        .help("Back to Password, Login info, Username, Username + Password")
+                }
+            }
+            Text("Click an arrow to move the item to its right one place left. In the panel, right-click a button and choose Move Left or Move Right.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text("In a session: the keypad's Password key from the keyboard. Search the 1Password on this Mac; press it again (or Return) to type the chosen password. Click the shortcut to choose your own (⌘ or ⌥ need ⇧ or ⌃ with them, or Windows opens a menu).")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

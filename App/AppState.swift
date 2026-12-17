@@ -153,6 +153,10 @@ final class AppState: ObservableObject {
         passwordSlots = PanelSlot.moved(slot, by: step, in: passwordSlots)
         PanelSlot.order = passwordSlots
     }
+    func resetPasswordSlots() {
+        passwordSlots = PanelSlot.defaultOrder
+        PanelSlot.order = passwordSlots
+    }
     /// The tech's own shortcut for typing a 1Password password into a session (nil = the standard ⌃Space).
     @Published private(set) var passwordShortcut: HotKeySpec?
     /// Why screenshots are not being seen, when they are not (shown in the window).
