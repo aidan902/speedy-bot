@@ -933,6 +933,22 @@ func endedSession(_ label: String) {
     expectRemote(label + ", connected again", tabKey)
 }
 
+/// What a tap is told when it asks, while it is still holding a key event up, whether that key is down.
+/// (Filled in and read on the main thread only.)
+enum HeldKey {
+    static var key: CGKeyCode = 80
+    static var presses: [Bool] = []
+    static var releases: [Bool] = []
+}
+
+func heldKeyCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if type == .keyDown || type == .keyUp, event.getIntegerValueField(.keyboardEventKeycode) == Int64(HeldKey.key) {
+        let listed = CGEventSource.keyState(.hidSystemState, key: HeldKey.key)
+        if type == .keyDown { HeldKey.presses.append(listed) } else { HeldKey.releases.append(listed) }
+    }
+    return Unmanaged.passUnretained(event)
+}
+
 /// What the system counts, against what reaches a tap where the keyboard's events enter.
 func counters() {
     Run.number += 1
@@ -963,20 +979,52 @@ func counters() {
     measure("4 posted to a process", { $0.postToPid(pid) }, source: .privateState)
     Report.notice("modifier-key counts", out.joined(separator: " | "))
 
-    // The taps ask the system which keys are down (a key that went down before the key tap was on). Does its
-    // answer follow keys that are entered the way this check enters them, and how soon?
+    // The taps ask the system which keys are down (a key that went down before the key tap was on). Its answer
+    // has to follow keys that are entered the way this check enters them. How soon it does, seen from here,
+    // says little: entering a key only hands it to the system, which takes it up a moment later.
     let f19: CGKeyCode = 80
     func isDown() -> Bool { CGEventSource.keyState(.hidSystemState, key: f19) }
     var states: [String] = ["before: \(isDown())"]
     Keyboard.post(f19, down: true, flags: [])
     states.append("at once: \(isDown())")
     usleep(1_000); states.append("after 1 ms: \(isDown())")
-    usleep(20_000); states.append("after 21 ms: \(isDown())")
+    usleep(20_000)
+    let downInTime = isDown()
+    states.append("after 21 ms: \(downInTime)")
     Keyboard.post(f19, down: false, flags: [])
     states.append("let go, at once: \(isDown())")
-    usleep(20_000); states.append("after 20 ms: \(isDown())")
+    usleep(20_000)
+    let upInTime = !isDown()
+    states.append("after 20 ms: \(!upInTime)")
     Report.notice("the system's idea of a key entered here being down", states.joined(separator: ", "))
-    Report.expect("the system knows at once that a key entered here is down", states[1].hasSuffix("true") && states.last?.hasSuffix("false") == true, states.joined(separator: ", "))
+    Report.expect("the system lists a key entered here as down within 21 ms, and as up again within 20 ms of its release", downInTime && upInTime, states.joined(separator: ", "))
+
+    // What the app's rule for a key pressed in the same instant as ⌘ rests on: once a key press has come as far
+    // as the place where the taps sit, the system lists that key as down. A tap that holds the press up and
+    // asks before it lets the press go on finds out. (Served from this thread: pause() runs its run loop.)
+    HeldKey.key = f19
+    HeldKey.presses = []
+    HeldKey.releases = []
+    if let holder = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: keyMask,
+                                      callback: heldKeyCallback, userInfo: nil) {
+        let source = CFMachPortCreateRunLoopSource(nil, holder, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        pause(0.1)
+        let tries = 10
+        for _ in 0..<tries {
+            Keyboard.post(f19, down: true, flags: []); pause(0.04)
+            Keyboard.post(f19, down: false, flags: []); pause(0.04)
+        }
+        pause(0.2)
+        CGEvent.tapEnable(tap: holder, enable: false)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        CFMachPortInvalidate(holder)
+        let listedAtPress = HeldKey.presses.filter { $0 }.count
+        let listedAtRelease = HeldKey.releases.filter { $0 }.count
+        Report.notice("a key press held up by a tap", "of \(tries) presses the tap saw \(HeldKey.presses.count), and the system listed the key as down already at \(listedAtPress) of them; of \(tries) releases it saw \(HeldKey.releases.count), and the key was still listed as down at \(listedAtRelease) of them")
+    } else {
+        Report.notice("a key press held up by a tap", "no tap could be made here; not tried")
+    }
 
     // Is a tap really on (or off) by the time the call that asks for it returns?
     if let probe = CGEvent.tapCreate(tap: .cghidEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: flagsMask,
