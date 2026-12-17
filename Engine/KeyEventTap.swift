@@ -91,12 +91,22 @@ public final class KeyEventTap: @unchecked Sendable {
         public var windowsKeys: Bool
         /// Told, on the taps' thread, to type the clipboard into the session in front. It must return at once.
         public var typeClipboard: @Sendable () -> Void
+        /// This Mac's own shortcuts (Speedy Bot's typing, capture and password keys, the screenshot keys, Lock Screen):
+        /// pressed in a Windows hold, they stay with this Mac, and so does the rest of that hold.
+        public var local: Set<LocalShortcut> = []
 
         public init(locate: @escaping @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool), letters: WindowsKeyMap.Letters,
                     commandV: Bool, windowsKeys: Bool, typeClipboard: @escaping @Sendable () -> Void) {
             self.locate = locate; self.letters = letters; self.commandV = commandV; self.windowsKeys = windowsKeys
             self.typeClipboard = typeClipboard
         }
+    }
+
+    /// A key with the modifier keys held with it (CGEventFlags bits within SessionKeyRouter.modifierMask).
+    public struct LocalShortcut: Hashable, Sendable {
+        public var keyCode: UInt16
+        public var modifiers: UInt64
+        public init(keyCode: UInt16, modifiers: UInt64) { self.keyCode = keyCode; self.modifiers = modifiers }
     }
 
     /// A hold of ⌘ or ⌥ over a Windows session: this Mac's modifier keys are held back, and what is pressed in the
@@ -111,6 +121,15 @@ public final class KeyEventTap: @unchecked Sendable {
         var sent: [UInt16: UInt16] = [:]
         /// Keys whose press typed the clipboard (⌘V): their repeats and release go nowhere.
         var typed: Set<UInt16> = []
+        /// ⌘V was pressed: the clipboard is typed once the hold is over and the session holds nothing.
+        var typeOnEnd = false
+        /// ⌘Tab opened the Windows app switcher: Tab, Esc, the arrows and Return go to it with Alt held.
+        var switching = false
+        /// One of this Mac's own shortcuts was pressed: the rest of the hold is this Mac's, untranslated.
+        var local = false
+        /// The system's table of held keys has shown ⌘ or ⌥ down in this hold: only then is it believed when it says
+        /// they are up (a modifier this tap took out of the stream may never be listed).
+        var listedDown = false
     }
 
     public enum SwitchOff: Sendable {
@@ -161,6 +180,8 @@ public final class KeyEventTap: @unchecked Sendable {
     private var windowsHold: WindowsHold?
     /// ⌘V presses (outside such a hold) that typed the clipboard: their repeats and release go nowhere either.
     private var typedV: Set<UInt16> = []
+    /// The modifier flags of the last modifier event the watcher saw (whether ⌘ or ⌥ was already down).
+    private var lastModifiers: UInt64 = 0
 
     /// `client`: the session app the shortcuts go to. `guarded`: see SessionKeyRouter.guarded.
     public init(client: pid_t, shortcuts: [SystemShortcut], guarded: Set<UInt16> = [], delivery: Delivery = .process,
@@ -329,10 +350,16 @@ public final class KeyEventTap: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !stopped, loop != nil else { return true }
         let physical = CGEventSource.flagsState(.hidSystemState).rawValue
-        if windowsHold != nil, physical & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 {
-            // ⌘ and ⌥ are up and the hold never heard it (a password field had the keyboard, say).
-            endWindowsHold(physical: physical)
-            setKeys()
+        if var h = windowsHold {
+            if physical & (SessionKeyRouter.command | SessionKeyRouter.option) != 0 {
+                h.listedDown = true
+                windowsHold = h
+            } else if h.listedDown || Permissions.secureInputActive {
+                // ⌘ and ⌥ are up and the hold never heard it (a password field had the keyboard, say). Believed only
+                // once the table has shown them down: the press that began the hold was taken and may never be listed.
+                endWindowsHold(physical: physical)
+                setKeys()
+            }
         }
         let held = physical & SessionKeyRouter.command != 0
         if held, !router.commandIsDown { return false }
@@ -424,13 +451,29 @@ public final class KeyEventTap: @unchecked Sendable {
         guard !stopped else { return false }
         heard &+= 1
         guard !ours else { return false }
+        let previous = lastModifiers
+        lastModifiers = flags & SessionKeyRouter.modifierMask
         let wasDown = router.commandIsDown
         _ = router.handle(.flagsChanged, keyCode: 0, flags: flags, decide: { false })
+        if let h = windowsHold, h.local, WindowsKeyMap.modifierKeys.contains(keyCode) {
+            // A hold one of this Mac's own shortcuts took back. Its modifier keys still stay away from the session
+            // app (seen there with ⌘ set, a Shift let go could make it press the Windows key); this Mac's shortcut
+            // goes by the flags of its key, which carry them.
+            windowsHold!.physical = flags & SessionKeyRouter.modifierMask
+            if flags & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 { windowsHold = nil }
+            setKeys()
+            return true
+        }
         if windowsHold != nil {
             if WindowsKeyMap.modifierKeys.contains(keyCode) {
                 // This Mac's modifier keys stay here during the hold; the session has the ones the hold sent.
                 windowsHold!.physical = flags & SessionKeyRouter.modifierMask
-                if flags & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 { endWindowsHold(physical: flags) }
+                if flags & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 {
+                    let typeNow = windowsHold!.typeOnEnd
+                    endWindowsHold(physical: flags)
+                    // ⌘V in the hold: typed now that the session holds nothing.
+                    if typeNow { translation?.typeClipboard() }
+                }
                 setKeys()
                 return true
             }
@@ -438,7 +481,8 @@ public final class KeyEventTap: @unchecked Sendable {
             event.flags = CGEventFlags(rawValue: (flags & ~SessionKeyRouter.modifierMask) | Self.flags(of: windowsHold!.remote))
             return false
         }
-        if let translation, translation.windowsKeys, startsHold(keyCode: keyCode, flags: flags) {
+        if let translation, translation.windowsKeys, previous & (SessionKeyRouter.command | SessionKeyRouter.option) == 0,
+           startsHold(keyCode: keyCode, flags: flags) {
             // Asked without the lock, like a shortcut's answer.
             lock.unlock()
             let answer = translation.locate(client)
@@ -512,7 +556,10 @@ public final class KeyEventTap: @unchecked Sendable {
     /// modifier keys are brought back to what this Mac's are (`physical`: CGEventFlags; 0 lets go of all of them).
     private func endWindowsHold(physical: UInt64) {
         guard let h = windowsHold else { return }
+        if h.local { windowsHold = nil; return }
         for key in h.sent.values.sorted() { sendKey(key, down: false) }
+        // A ⌘V still down: its repeats and release go nowhere, as outside a hold.
+        typedV.formUnion(h.typed)
         var target: Set<WindowsModifier> = []
         if physical & SessionKeyRouter.shift != 0 { target.insert(.shift) }
         if physical & SessionKeyRouter.control != 0 { target.insert(.control) }
@@ -544,17 +591,34 @@ public final class KeyEventTap: @unchecked Sendable {
         }
         // What is held: as the hold's own modifier events said, and whatever the key's flags add.
         let held = (flags & SessionKeyRouter.modifierMask) | h.physical
-        switch WindowsKeyMap.translate(keyCode: keyCode, flags: held, letters: translation.letters, commandV: translation.commandV) {
-        case .typeClipboard:
-            h.typed.insert(keyCode)
+        if translation.local.contains(LocalShortcut(keyCode: keyCode, modifiers: held)) {
+            // One of this Mac's own shortcuts: the session lets go of what the hold pressed, and this key and the rest
+            // of the hold reach this Mac with the modifier keys that are really held.
+            for key in h.sent.values.sorted() { sendKey(key, down: false) }
+            h.sent = [:]
             windowsHold = h
-            translation.typeClipboard()
+            var base: Set<WindowsModifier> = []
+            if held & SessionKeyRouter.shift != 0, h.remote.contains(.shift) { base.insert(.shift) }
+            hold(base)
+            windowsHold?.local = true
+            typedV.formUnion(windowsHold?.typed ?? [])
+            event.flags = CGEventFlags(rawValue: (flags & ~SessionKeyRouter.modifierMask) | held)
+            return false
+        }
+        switch WindowsKeyMap.translate(keyCode: keyCode, flags: held, letters: translation.letters, commandV: translation.commandV,
+                                       switching: h.switching) {
+        case .typeClipboard:
+            // Typed once ⌘ is let go: until then the session may still hold Ctrl, and ⌘ is not on the system's list.
+            h.typed.insert(keyCode)
+            h.typeOnEnd = true
+            windowsHold = h
             trace?(keyCode, true, .swallow)
         case .press(let mods, let key):
             if let old = h.sent.removeValue(forKey: keyCode) { windowsHold = h; sendKey(old, down: false) }
             hold(mods)
             guard var now = windowsHold else { return true }
             now.sent[keyCode] = key
+            if key == WindowsKeyMap.tab, mods.contains(.alt) { now.switching = true }
             windowsHold = now
             sendKey(key, down: true)
             trace?(keyCode, true, .redirect)
@@ -595,6 +659,12 @@ public final class KeyEventTap: @unchecked Sendable {
         lock.lock()
         guard !stopped else { lock.unlock(); return false }
         if let age { stampUnit = age.unit }
+        if let h = windowsHold, h.local {
+            // This Mac's own shortcut took the hold back: keys reach this Mac with the modifier keys really held.
+            event.flags = CGEventFlags(rawValue: (flags & ~SessionKeyRouter.modifierMask) | h.physical)
+            lock.unlock()
+            return false
+        }
         if windowsHold != nil {
             let taken = translate(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat, event: event)
             setKeys()

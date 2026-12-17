@@ -52,14 +52,16 @@ public enum WindowsKeyMap {
     // Mac key codes (Carbon kVK_*), checked against Carbon in --selftest.
     public static let tab: UInt16 = 48, space: UInt16 = 49, delete: UInt16 = 51, forwardDelete: UInt16 = 117
     public static let left: UInt16 = 123, right: UInt16 = 124, down: UInt16 = 125, up: UInt16 = 126
-    public static let home: UInt16 = 115, end: UInt16 = 119, f4: UInt16 = 118
+    public static let home: UInt16 = 115, end: UInt16 = 119, f4: UInt16 = 118, escape: UInt16 = 53, returnKey: UInt16 = 36
 
     /// The modifier keys' own codes (left and right): while a hold is being translated, these are held back.
     public static let modifierKeys: Set<UInt16> = [54, 55, 56, 58, 59, 60, 61, 62]
 
     /// The Mac key `keyCode` pressed with `flags` held (CGEventFlags bits) during a hold of ⌘ or ⌥ over a Windows
     /// session. `commandV`: ⌘V types this Mac's clipboard instead of being Ctrl+V.
-    public static func translate(keyCode: UInt16, flags: UInt64, letters: Letters = Letters(), commandV: Bool) -> Result {
+    /// `switching`: ⌘Tab has the Windows app switcher open (Alt held there): Tab, Esc, the arrows and Return go to it
+    /// with Alt still held, so Esc cancels and the arrows move, as in the Mac's own switcher.
+    public static func translate(keyCode: UInt16, flags: UInt64, letters: Letters = Letters(), commandV: Bool, switching: Bool = false) -> Result {
         let command = flags & SessionKeyRouter.command != 0
         let option = flags & SessionKeyRouter.option != 0
         let shift = flags & SessionKeyRouter.shift != 0
@@ -68,6 +70,9 @@ public enum WindowsKeyMap {
         if shift { base.insert(.shift) }
         if control { base.insert(.control) }
 
+        if switching, command, [tab, escape, left, right, up, down, returnKey].contains(keyCode) {
+            return .press(keyCode == tab && shift ? [.alt, .shift] : [.alt], keyCode)
+        }
         if command, !option {
             switch keyCode {
             case tab: return .press(base.subtracting([.control]).union([.alt]), tab)             // the app switcher
@@ -99,7 +104,8 @@ public enum WindowsKeyMap {
         case .press(let held, let key):
             let mods = held.sorted().map { ["control": "Ctrl", "alt": "Alt", "shift": "Shift", "windows": "Win"][$0.rawValue]! }
             let keyName = names[key] ?? [tab: "Tab", space: "Space", delete: "Backspace", forwardDelete: "Delete", left: "Left",
-                                         right: "Right", down: "Down", up: "Up", home: "Home", end: "End", f4: "F4"][key] ?? "key \(key)"
+                                         right: "Right", down: "Down", up: "Up", home: "Home", end: "End", f4: "F4", escape: "Esc",
+                                         returnKey: "Return"][key] ?? "key \(key)"
             return (mods + [keyName]).joined(separator: "+")
         }
     }

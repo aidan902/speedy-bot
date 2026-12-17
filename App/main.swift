@@ -624,8 +624,8 @@ if CommandLine.arguments.contains("--selftest") {
     expect("lock screen refuses any button", typed(.userAndPassword, .lockScreen), "refused")
     // Mac shortcuts over a Windows session (the U.S. layout's letter keys), and the key codes behind them.
     let cmdBit = SessionKeyRouter.command, optBit = SessionKeyRouter.option, shiftBit = SessionKeyRouter.shift
-    func win(_ key: Int, _ mods: UInt64, commandV: Bool = true) -> String {
-        WindowsKeyMap.describe(WindowsKeyMap.translate(keyCode: UInt16(key), flags: mods, commandV: commandV),
+    func win(_ key: Int, _ mods: UInt64, commandV: Bool = true, switching: Bool = false) -> String {
+        WindowsKeyMap.describe(WindowsKeyMap.translate(keyCode: UInt16(key), flags: mods, commandV: commandV, switching: switching),
                                names: [8: "C", 9: "V", 12: "Q", 6: "Z", 16: "Y", 1: "S", 7: "X"])
     }
     expect("⌘C", win(kVK_ANSI_C, cmdBit), "Ctrl+C")
@@ -658,6 +658,13 @@ if CommandLine.arguments.contains("--selftest") {
     expect("windows sign-in", os([("Other user", 0.5), ("User name", 0.55), ("Password", 0.6), ("Sign in to: CORP", 0.65)]), "windows")
     expect("windows taskbar clock", os([("3:40 PM", 0.95), ("12/17/2026", 0.97)]), "windows")
     expect("a lock screen alone says nothing", os([("3:40", 0.3), ("Wednesday, November 25", 0.35)]), "nil")
+    expect("Microsoft's 'Enter password' is not a Mac", os([("Microsoft", 0.2), ("Enter password", 0.4), ("Forgot my password", 0.5)]), "nil")
+    expect("a Windows console's menus are not a Mac", os([("File Action View Help", 0.03)]), "nil")
+    expect("an Office ribbon is not a Mac", os([("File Home Insert Draw Design Layout View Help", 0.03)]), "nil")
+    expect("a taskbar beats Mac-looking text", os([("Finder File Edit View Go Window Help", 0.01), ("12/17/2026", 0.97)]), "windows")
+    expect("⌘Tab switcher: Esc cancels", win(53, cmdBit, switching: true), "Alt+Esc")
+    expect("⌘Tab switcher: ⇧Tab goes back", win(kVK_Tab, cmdBit | shiftBit, switching: true), "Alt+Shift+Tab")
+    expect("⌘Esc outside the switcher", win(53, cmdBit), "Ctrl+Esc")
     expect("machine", PickMemory.machine(fromTitle: "ScreenConnect - LAB-ROOM12 - Connected") ?? "nil", "LAB-ROOM12")
     expect("name start", [PickMemory.prefix(of: "LAB-ROOM12") ?? "nil", PickMemory.prefix(of: "DESKTOP-4F2K9") ?? "nil", PickMemory.prefix(of: "FRONTDESK") ?? "nil"].joined(separator: " "), "LAB nil nil")
     let picks = ["LAB-LOBBY": PickMemory.Pick(id: "lobby", at: 1), "LAB-GYM": PickMemory.Pick(id: "gym", at: 2), "ABC-1": PickMemory.Pick(id: "abc", at: 3)]

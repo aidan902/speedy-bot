@@ -182,6 +182,7 @@ final class AppState: ObservableObject {
         let keys = SessionShortcutsController()
         keys.onNote = { [weak self] note in self?.sessionShortcutsNote = note }
         keys.onTypeClipboard = { [weak self] in self?.typer.typeFromCommandV() }
+        keys.localShortcuts = { [weak self] in self?.localShortcuts() ?? [] }
         return keys
     }()
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -198,10 +199,14 @@ final class AppState: ObservableObject {
         // Neither ticked cannot be chosen in the window; stored that way, it is read as both.
         let spotlight = SpeedyShared.bool(SpeedyShared.sessionSpotlightKey, default: true)
         let appSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
-        sessionSpotlight = spotlight || !appSwitcher
-        sessionAppSwitcher = appSwitcher || !spotlight
-        sessionCommandV = SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true)
-        sessionWindowsKeys = SpeedyShared.bool(SpeedyShared.sessionWindowsKeysKey, default: true)
+        let commandV = SpeedyShared.bool(SpeedyShared.sessionCommandVKey, default: true)
+        let windowsKeys = SpeedyShared.bool(SpeedyShared.sessionWindowsKeysKey, default: true)
+        // None ticked cannot be chosen in the window; stored that way, it is read as all of them.
+        let none = !spotlight && !appSwitcher && !commandV && !windowsKeys
+        sessionSpotlight = spotlight || none
+        sessionAppSwitcher = appSwitcher || none
+        sessionCommandV = commandV || none
+        sessionWindowsKeys = windowsKeys || none
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -481,6 +486,30 @@ final class AppState: ObservableObject {
         }
         // ⌘Space and ⌘Tab: neither left is fine now that the others remain.
         changed(key, value)
+    }
+
+    /// This Mac's own shortcuts, kept from a Windows hold: Speedy Bot's typing, capture, paste and password keys,
+    /// macOS's screenshot keys (⇧⌘3, 4, 5, 6) and Lock Screen (⌃⌘Q).
+    func localShortcuts() -> Set<KeyEventTap.LocalShortcut> {
+        func flags(_ carbon: Int) -> UInt64 {
+            var f: UInt64 = 0
+            if carbon & cmdKey != 0 { f |= SessionKeyRouter.command }
+            if carbon & shiftKey != 0 { f |= SessionKeyRouter.shift }
+            if carbon & optionKey != 0 { f |= SessionKeyRouter.option }
+            if carbon & controlKey != 0 { f |= SessionKeyRouter.control }
+            return f
+        }
+        var specs = [typingShortcut ?? HotKeySpec(keyCode: Int(LayoutKeyMap.keyCodeWithCommand(for: "v") ?? CGKeyCode(kVK_ANSI_V)), carbonModifiers: cmdKey | shiftKey),
+                     captureShortcut ?? WindowCaptureController.defaultShortcut,
+                     passwordShortcut ?? HotKeySpec.defaultPassword]
+        if let pasteShortcut { specs.append(pasteShortcut) }
+        var set = Set(specs.map { KeyEventTap.LocalShortcut(keyCode: UInt16($0.keyCode), modifiers: flags($0.carbonModifiers)) })
+        for key in SessionKeyRouter.screenshotKeys {
+            set.insert(KeyEventTap.LocalShortcut(keyCode: key, modifiers: SessionKeyRouter.command | SessionKeyRouter.shift))
+        }
+        let q = UInt16(LayoutKeyMap.keyCodeWithCommand(for: "q") ?? CGKeyCode(kVK_ANSI_Q))
+        set.insert(KeyEventTap.LocalShortcut(keyCode: q, modifiers: SessionKeyRouter.command | SessionKeyRouter.control))
+        return set
     }
 
     // MARK: what each session's machine runs (Windows holds)

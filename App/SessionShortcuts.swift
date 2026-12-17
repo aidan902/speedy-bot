@@ -397,6 +397,10 @@ final class SessionShortcutsController {
     private var windowsKeys = false
     /// Types this Mac's clipboard into the session in front (⌘V). Called on the main thread.
     var onTypeClipboard: (() -> Void)?
+    /// This Mac's own shortcuts that must stay here in a Windows hold (asked whenever the taps are checked).
+    var localShortcuts: (() -> Set<KeyEventTap.LocalShortcut>)?
+    /// The set the taps in use were made with.
+    private var local: Set<KeyEventTap.LocalShortcut> = []
     private var paused = false
     private var tap: KeyEventTap?
     private var client: pid_t = 0
@@ -562,9 +566,10 @@ final class SessionShortcutsController {
         if tap != nil, client != front.processIdentifier { remove() }
         // Quit and Hide may have moved with a change of keyboard layout. macOS can hold the layout's notice back
         // while Speedy Bot is not the active app, so this is looked at here as well.
-        if tap != nil, Self.guardedKeys() != guarded || Self.letters() != letters { remove() }
+        let wantedLocal = localShortcuts?() ?? []
+        if tap != nil, Self.guardedKeys() != guarded || Self.letters() != letters || wantedLocal != local { remove() }
         // What the machine in front runs, read off its screen once when it is not known yet.
-        if windowsKeys { SessionOSDetector.detectFrontSession() }
+        if windowsKeys || commandV { SessionOSDetector.detectFrontSession() }
         if tap == nil {
             guard !refused, !gaveUp else { show(nil); return }
             made += 1
@@ -574,10 +579,11 @@ final class SessionShortcutsController {
             let typeHook: @Sendable () -> Void = { [weak self] in
                 DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.onTypeClipboard?() } }
             }
-            let translation = commandV || windowsKeys
+            var translation = commandV || windowsKeys
                 ? KeyEventTap.Translation(locate: { client in SessionPointer.sessionUnderPointer(client: client) }, letters: layoutLetters,
                                           commandV: commandV, windowsKeys: windowsKeys, typeClipboard: typeHook)
                 : nil
+            translation?.local = wantedLocal
             let new = KeyEventTap(client: front.processIdentifier, shortcuts: shortcuts, guarded: keys, delivery: Self.delivery,
                                   decide: { client, keyCode in SessionPointer.shortcutBelongsToSession(client: client, keyCode: keyCode) },
                                   report: { [weak self] why in
@@ -596,6 +602,7 @@ final class SessionShortcutsController {
             client = front.processIdentifier
             guarded = keys
             letters = layoutLetters
+            local = wantedLocal
             unheard = 0
             problem = nil
             show("watching for the shortcuts (\(placement.rawValue)\(new.watcherOnlyListens ? "" : "; the watcher is an active tap"))")

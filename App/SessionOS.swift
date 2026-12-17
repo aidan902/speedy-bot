@@ -6,31 +6,36 @@ enum RemoteOS: String, Sendable {
 
     var name: String { self == .windows ? "Windows" : "Mac" }
 
-    /// Read off the session window's screen: a Mac's menu bar or lock screen, or a Windows sign-in, prompt or taskbar
-    /// clock. nil when the screen does not say (a lock screen looks much the same on both; anything full screen).
+    /// Read off the session window's screen. nil when the screen does not say (a lock screen looks much the same on
+    /// both; anything full screen). A Windows machine taken for a Mac is the costly mistake (⌘ reaches it as the
+    /// Windows key), so Windows is looked for first and a Mac is only believed on signs Windows never shows.
     static func classify(_ lines: [SessionProbe.Line]) -> RemoteOS? {
         func squash(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
         let squashed = lines.map { squash($0.text) }
-        // A Mac: its lock screen asks for the password in its own words, or its menu bar runs along the top.
-        if squashed.contains(where: { $0.contains("enterpassword") || $0.contains("touchidorenterpassword") || $0.contains("swipeuptounlock") }) {
-            return .mac
-        }
-        let menuWords: Set<String> = ["finder", "file", "edit", "view", "go", "window", "help", "history", "bookmarks", "format", "insert"]
-        var menu = Set<String>()
-        for line in lines where line.top < 0.08 {
-            for word in line.text.lowercased().split(whereSeparator: { !$0.isLetter }) where menuWords.contains(String(word)) {
-                menu.insert(String(word))
-            }
-        }
-        if menu.count >= 3, menu.contains("finder") || menu.contains("window") || menu.contains("help") { return .mac }
-        // Windows: its sign-in, admin prompt, Ctrl+Alt+Delete or PIN screen (not its lock screen: a Mac's looks alike),
-        // its taskbar clock's date in the bottom corner, or the taskbar's search box.
+        // Windows: its sign-in, admin prompt, Ctrl+Alt+Delete or PIN screen, its taskbar clock's date in the bottom
+        // corner, or the taskbar's search box.
         if let prompt = WindowsPrompt.read(lines), prompt != .lockScreen { return .windows }
         let date = #"^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$"#
         if lines.contains(where: { $0.top > 0.85 && $0.text.trimmingCharacters(in: .whitespaces).range(of: date, options: .regularExpression) != nil }) {
             return .windows
         }
         if squashed.contains(where: { $0 == "typeheretosearch" || $0 == "recyclebin" }) { return .windows }
+        // A Mac's lock screen: its own words for the password field ("Enter Password" alone counts only as a line
+        // of its own low on a screen with a bare clock and a weekday date: Microsoft's sign-in page says it too).
+        if squashed.contains(where: { $0.contains("touchidorenterpassword") || $0 == "swipeuptounlock" }) { return .mac }
+        let clock = lines.contains { $0.text.trimmingCharacters(in: .whitespaces).range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil }
+        let weekday = squashed.contains { l in ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].contains { l.hasPrefix($0) } }
+        if clock, weekday, lines.contains(where: { $0.top > 0.6 && squash($0.text) == "enterpassword" }),
+           !squashed.contains(where: { $0.contains("microsoft") || $0.contains("forgot") || $0.contains("signin") || $0.contains("bitlocker") }) {
+            return .mac
+        }
+        // A Mac's menu bar: Finder's own name in it. (File, View and Help alone are any Windows console's menus.)
+        var menu = Set<String>()
+        for line in lines where line.top < 0.08 {
+            for word in line.text.lowercased().split(whereSeparator: { !$0.isLetter }) { menu.insert(String(word)) }
+        }
+        let menuWords: Set<String> = ["file", "edit", "view", "go", "window", "help"]
+        if menu.contains("finder"), menu.intersection(menuWords).count >= 2 { return .mac }
         return nil
     }
 }
