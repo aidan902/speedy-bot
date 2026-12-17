@@ -679,10 +679,18 @@ if CommandLine.arguments.contains("--selftest") {
     expect("recent picks first when nothing else says", lately.items.map(\.id).joined() + " \(lately.matched)", "321 false")
     let shown = PasswordPicker.origin(beside: NSRect(x: 600, y: 100, width: 1200, height: 800), size: PasswordPicker.panelSize,
                                       visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
-    expect("panel left of the session", "\(Int(shown.x)) \(Int(shown.y))", "\(600 - Int(PasswordPicker.panelSize.width) - 6) \(900 - Int(PasswordPicker.panelSize.height) - 34)")
+    expect("panel right of the session", "\(Int(shown.x)) \(Int(shown.y))", "1806 \(900 - Int(PasswordPicker.panelSize.height) - 34)")
+    let atRight = PasswordPicker.origin(beside: NSRect(x: 1400, y: 0, width: 1160, height: 1000), size: PasswordPicker.panelSize,
+                                        visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
+    expect("no room on the right: left of it", "\(Int(atRight.x))", "\(1400 - Int(PasswordPicker.panelSize.width) - 6)")
     let noRoom = PasswordPicker.origin(beside: NSRect(x: 0, y: 0, width: 2560, height: 1400), size: PasswordPicker.panelSize,
                                        visible: NSRect(x: 0, y: 0, width: 2560, height: 1400))
-    expect("no room on the left: just inside", "\(Int(noRoom.x))", "8")
+    expect("no room either side: just inside", "\(Int(noRoom.x))", "\(2560 - Int(PasswordPicker.panelSize.width) - 8)")
+    let words = OnePassword.ranked([OnePassword.Item(id: "x", title: "accounts.example.com (billing@machinery.example)", username: "", vault: "V", urls: []),
+                                    OnePassword.Item(id: "m", title: "Mac Studio", username: "", vault: "V", urls: []),
+                                    OnePassword.Item(id: "b", title: "MacBook Pro", username: "", vault: "V", urls: [])],
+                                   session: "ScreenConnect - LAB-MAC-STUDIO - Connected")
+    expect("whole words: mac is not machinery", words.items.map(\.id).joined() + " \(words.matched)", "mxb true")
     let remembered = OnePassword.ranked(logins, session: "", hosts: [], preferred: "2")
     expect("remembered first", "\(remembered.items.first?.id ?? "-") \(remembered.matched) \(remembered.usedPreferred)", "2 true true")
     let rememberedButPage = OnePassword.ranked(logins, session: "", hosts: ["qsys.com"], preferred: "2")
