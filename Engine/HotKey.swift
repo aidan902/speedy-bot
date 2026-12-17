@@ -68,13 +68,18 @@ public final class FrontmostAppGate {
     public init(hotKey: GlobalHotKey, matches: @escaping (NSRunningApplication) -> Bool) {
         self.hotKey = hotKey; self.matches = matches
         observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sync() }
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            // The app the notice is about: asked straight after an app is brought forward by another app (as after
+            // 1Password's prompt), `frontmostApplication` can still name the one before, and the shortcut would stay
+            // off until the next switch of app.
+            let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.sync(front: activated) }
         }
     }
 
-    public func sync() {
-        let front = NSWorkspace.shared.frontmostApplication
+    /// `front`: the app in front, when known better than `frontmostApplication` (an activation notice's own app).
+    public func sync(front known: NSRunningApplication? = nil) {
+        let front = known ?? NSWorkspace.shared.frontmostApplication
         if enabled, let front, matches(front) { hotKey.register() } else { hotKey.unregister() }
     }
 

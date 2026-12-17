@@ -576,7 +576,10 @@ final class AppState: ObservableObject {
 
     /// The 1Password search opened or closed. While it is up it has the keyboard, so ⌘Space and ⌘Tab are not handed
     /// to the session behind it.
-    func passwordSearchChanged(open: Bool) { sessionKeys.setPaused(open) }
+    func passwordSearchChanged(open: Bool) {
+        sessionKeys.setPaused(open)
+        if !open { typer.resyncShortcuts() }
+    }
 
     /// The capture shortcut was used: the screenshot that follows was taken from the session.
     func noteSessionCapture() { screenshot.noteSessionCapture() }
@@ -805,6 +808,7 @@ final class AppState: ObservableObject {
         }
         // The key tap for ⌘Space and ⌘Tab follows the permission, and a missed app switch is caught up with here.
         sessionKeys.sync()
+        typer.resyncShortcuts()
     }
 
     func requestAccessibility() {

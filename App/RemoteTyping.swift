@@ -151,7 +151,14 @@ final class RemoteTypingController {
     /// Windows key, ⇧ as Shift). The search would take the keyboard, so their key-ups would never reach the remote and
     /// Windows would keep them held: the next keys typed there would be Ctrl or Windows-key shortcuts. So the search
     /// opens only once every key of the shortcut is up and the session has passed that on.
+    /// Brings both shortcuts in line with the app in front again (a missed or misread app switch is caught up with).
+    func resyncShortcuts() {
+        gate?.sync()
+        passwordGate?.sync()
+    }
+
     private func passwordFromShortcut() {
+        SpeedyShared.log.notice("password shortcut pressed\(self.busyReason.map { "; ignored: \($0)" } ?? "", privacy: .public)")
         guard enabled, !typing, !pickInFlight, !openingPicker, !waitingForPasswordKeys else { return }
         waitingForPasswordKeys = true
         let key = CGKeyCode(passwordSpec?.keyCode ?? Int(kVK_Space))
@@ -325,9 +332,23 @@ final class RemoteTypingController {
     /// (the remote browser's address is read off the session window, this Mac's through accessibility). The pick is
     /// typed into that window key by key, never through the clipboard. Pressed again while the search is up, it
     /// types the chosen login.
+    /// Why a press of the Password key or shortcut is ignored right now, for the log; nil when it is not.
+    private var busyReason: String? {
+        if !enabled && !passwordEnabled { return "typing is switched off" }
+        if typing { return "still typing the last one" }
+        if pickInFlight { return "still fetching the last pick from 1Password" }
+        if openingPicker { return "still reading the browser page" }
+        if waitingForPasswordKeys { return "waiting for the last press's keys to be let go" }
+        return nil
+    }
+
     func passwordFromKey() {
         guard passwordEnabled else { Toast.show("Typing into ScreenConnect is switched off in Speedy Bot", seconds: 2.5); return }
-        guard !typing, !pickInFlight, !openingPicker else { return }
+        if let busy = busyReason {
+            SpeedyShared.log.notice("Password ignored: \(busy, privacy: .public)")
+            if typing { Toast.show("Still typing the last one. Press again when it is done", seconds: 2) }
+            return
+        }
         if picker.isOpen {
             if !picker.pickChosen() {
                 Toast.show(picker.isWaiting ? "Wait for 1Password's list, then press Password again" : "Pick a login first, or type to search", seconds: 2)
@@ -438,6 +459,7 @@ final class RemoteTypingController {
                 self.pickInFlight = false
                 self.localRun = false
                 self.escKey?.unregister()
+                self.resyncShortcuts()
                 if let note { Toast.show(note, seconds: 3) }
             }
             // A session pick needs session typing on; a pick for this Mac only needs Speedy Bot on (not Off).
@@ -547,7 +569,10 @@ final class RemoteTypingController {
             if released {
                 usleep(120_000)   // let the key-ups reach the remote first
                 posted = TextTyper.post(plan, options: options) {
-                    cancelled.get() || !sessionInFront.get() || TextTyper.physicalCommandKeysDown() || !focus.stillFocused()
+                    let why = cancelled.get() ? "Esc or switched off" : !sessionInFront.get() ? "another app came to the front"
+                        : TextTyper.physicalCommandKeysDown() ? "⌘, ⌃ or ⌥ held while typing" : !focus.stillFocused() ? "the session's window lost the keyboard" : nil
+                    if let why { SpeedyShared.log.notice("typing stopped: \(why, privacy: .public)") }
+                    return why != nil
                 }
             }
             DispatchQueue.main.async {
@@ -561,6 +586,7 @@ final class RemoteTypingController {
     private func finish(released: Bool, posted: Int, total: Int) {
         typing = false
         localRun = false
+        resyncShortcuts()
         state.typing = false
         escKey?.unregister()
         let outcome = !released ? "modifiers still held" : posted < total ? "stopped early" : "complete"
