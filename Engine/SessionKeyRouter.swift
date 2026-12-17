@@ -22,14 +22,15 @@ public struct SystemShortcut: Sendable, Equatable {
     }
 }
 
-/// Decides, key event by key event, whether it goes to the session (`.redirect`) or stays on this Mac (`.pass`).
+/// Decides, key event by key event, whether it stays on this Mac (`.pass`), goes to the session (`.redirect`)
+/// or goes nowhere (`.swallow`).
 ///
 /// The choice is made once per hold of the Command key, at the first shortcut key that goes down, and kept
 /// until Command is let go: ⌘Tab-Tab-Tab is one trip through one machine's app switcher, wherever the pointer
 /// drifts meanwhile. A key whose press went to the session has its release sent there too.
 public struct SessionKeyRouter: Sendable {
     public enum Kind: Sendable { case keyDown, keyUp, flagsChanged }
-    public enum Verdict: Sendable, Equatable { case pass, redirect }
+    public enum Verdict: Sendable, Equatable { case pass, redirect, swallow }
 
     // The modifier bits of CGEventFlags (checked against CoreGraphics in --selftest).
     public static let shift: UInt64 = 0x0002_0000
@@ -41,39 +42,105 @@ public struct SessionKeyRouter: Sendable {
 
     /// The shortcuts that are switched on.
     public var shortcuts: [SystemShortcut]
+    /// Keys that, with Command, act on the session app itself and never reach the remote: its own Quit and Hide.
+    /// Once a hold belongs to the session they are swallowed. In the remote machine's app switcher, Q and H mean
+    /// "quit / hide the app I picked"; left alone they would quit or hide the session app on this Mac instead.
+    public var guarded: Set<UInt16>
+    /// Command is down, as far as the events seen so far say.
+    public private(set) var commandIsDown = false
     /// This hold of Command: true = the session has it, false = this Mac has it, nil = not decided yet.
     private var remote: Bool?
     /// Keys whose key-down went to the session and that are still down.
     private var redirected: Set<UInt16> = []
+    /// Keys whose key-down was swallowed and that are still down.
+    private var swallowed: Set<UInt16> = []
 
-    public init(shortcuts: [SystemShortcut] = []) { self.shortcuts = shortcuts }
+    public init(shortcuts: [SystemShortcut] = [], guarded: Set<UInt16> = []) {
+        self.shortcuts = shortcuts
+        self.guarded = guarded
+    }
+
+    /// Is this key, with these modifiers held, one of the shortcuts that are switched on?
+    public func isShortcut(keyCode: UInt16, flags: UInt64) -> Bool {
+        shortcuts.contains { $0.matches(keyCode: keyCode, modifiers: flags & Self.modifierMask) }
+    }
+
+    /// Would `handle` have to ask where this shortcut belongs? Lets the caller find the answer first, at its own
+    /// pace, and then pass it in.
+    public func needsDecision(_ kind: Kind, keyCode: UInt16, flags: UInt64, isRepeat: Bool = false) -> Bool {
+        kind == .keyDown && !isRepeat && remote == nil && isShortcut(keyCode: keyCode, flags: flags)
+    }
 
     /// `decide` is asked at most once per hold of Command: is this shortcut for the session right now?
-    public mutating func handle(_ kind: Kind, keyCode: UInt16, flags: UInt64, decide: () -> Bool) -> Verdict {
+    ///
+    /// `isRepeat`: the key is being held and repeats. `late`: the event, or the answer to `decide`, took so long
+    /// that macOS may have gone ahead and acted on the key itself; sent to the session as well, it would act on
+    /// both machines.
+    public mutating func handle(_ kind: Kind, keyCode: UInt16, flags: UInt64, isRepeat: Bool = false, late: Bool = false,
+                                decide: () -> Bool) -> Verdict {
         let modifiers = flags & Self.modifierMask
         switch kind {
         case .flagsChanged:
-            // Modifier keys always reach this Mac (and the session app in front) the ordinary way.
-            if modifiers & Self.command == 0 { remote = nil }
+            // Modifier keys always reach this Mac (and the session app in front) the ordinary way. Command going
+            // down starts a hold with nothing decided; Command coming up ends it.
+            let down = modifiers & Self.command != 0
+            if down != commandIsDown { commandIsDown = down; remote = nil }
             return .pass
         case .keyDown:
-            // A key without Command means Command is up, even if its release was never seen.
-            guard modifiers & Self.command != 0 else { remote = nil; return .pass }
-            guard shortcuts.contains(where: { $0.matches(keyCode: keyCode, modifiers: modifiers) }) else { return .pass }
-            if remote == nil { remote = decide() }
-            guard remote == true else { return .pass }
-            redirected.insert(keyCode)
-            return .redirect
+            // A held key repeats. It counts once: the remote machine would take every repeat for a new press.
+            if isRepeat, redirected.contains(keyCode) || swallowed.contains(keyCode) { return .swallow }
+            if isShortcut(keyCode: keyCode, flags: flags) {
+                // Too late to be sure this Mac has not acted on it: the rest of the hold is this Mac's.
+                if late { remote = false; return .pass }
+                if isRepeat {
+                    // Down since before Command was (Space held, then Command): not a press of the shortcut.
+                    if remote == true { return .swallow }
+                    remote = false
+                    return .pass
+                }
+                if remote == nil { remote = decide() }
+                guard remote == true else { return .pass }
+                redirected.insert(keyCode)
+                return .redirect
+            }
+            if remote == true, modifiers == Self.command, guarded.contains(keyCode) {
+                swallowed.insert(keyCode)
+                return .swallow
+            }
+            return .pass
         case .keyUp:
             // Whatever is held by now: the release follows its press.
-            return redirected.remove(keyCode) == nil ? .pass : .redirect
+            if redirected.remove(keyCode) != nil { return .redirect }
+            if swallowed.remove(keyCode) != nil { return .swallow }
+            return .pass
         }
+    }
+
+    /// Key presses have to be watched: a hold of Command that may still go to the session, or a key that was
+    /// taken and is still down. A hold that belongs to this Mac needs no watching.
+    public var wantsKeys: Bool { (commandIsDown && remote != false) || !redirected.isEmpty || !swallowed.isEmpty }
+
+    /// The hold in progress stays with this Mac, whatever is pressed (it began before anyone was watching).
+    public mutating func keepLocal() { remote = false }
+
+    /// The keys whose press went to the session and whose release has not.
+    public var down: [UInt16] { redirected.sorted() }
+
+    /// Forgets taken keys that are no longer down (their release never came by). Returns those whose press went
+    /// to the session: the session still has to be told that they were let go.
+    public mutating func dropReleased(isDown: (UInt16) -> Bool) -> [UInt16] {
+        swallowed = swallowed.filter(isDown)
+        let gone = redirected.filter { !isDown($0) }.sorted()
+        redirected.subtract(gone)
+        return gone
     }
 
     /// Forgets the hold in progress. Returns the keys whose press went to the session and whose release has not.
     public mutating func reset() -> [UInt16] {
         let down = redirected.sorted()
         redirected = []
+        swallowed = []
+        commandIsDown = false
         remote = nil
         return down
     }

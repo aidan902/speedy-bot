@@ -75,8 +75,10 @@ final class AppState: ObservableObject {
     /// ⌘Space and ⌘Tab go to the remote machine while the pointer is over the ScreenConnect session.
     @Published var sessionShortcuts: Bool { didSet { changed(SpeedyShared.sessionShortcutsKey, sessionShortcuts) } }
     /// Which of the two: ⌘Space (Spotlight), ⌘Tab (the app switcher, with ⇧⌘Tab to go back).
-    @Published var sessionSpotlight: Bool { didSet { changed(SpeedyShared.sessionSpotlightKey, sessionSpotlight) } }
-    @Published var sessionAppSwitcher: Bool { didSet { changed(SpeedyShared.sessionAppSwitcherKey, sessionAppSwitcher) } }
+    @Published var sessionSpotlight: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionSpotlightKey, sessionSpotlight) } }
+    @Published var sessionAppSwitcher: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionAppSwitcherKey, sessionAppSwitcher) } }
+    /// Why those shortcuts are not reaching the session, when they are not (shown under the switch).
+    @Published private(set) var sessionShortcutsNote: String?
     /// "⌘Space and ⌘Tab", or the one of them that is ticked.
     var sessionShortcutsLabel: String {
         switch (sessionSpotlight, sessionAppSwitcher) {
@@ -164,7 +166,11 @@ final class AppState: ObservableObject {
     private lazy var screenshot = ScreenshotPasteController(state: self)
     private lazy var typer = RemoteTypingController(state: self)
     private lazy var capture = WindowCaptureController(state: self)
-    private lazy var sessionKeys = SessionShortcutsController()
+    private lazy var sessionKeys: SessionShortcutsController = {
+        let keys = SessionShortcutsController()
+        keys.onNote = { [weak self] note in self?.sessionShortcutsNote = note }
+        return keys
+    }()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var reloading = false
     private var permissionTimer: Timer?
@@ -176,8 +182,11 @@ final class AppState: ObservableObject {
         captureWindow = SpeedyShared.bool(SpeedyShared.captureWindowKey, default: true)
         // Off until the tech asks for it: it changes what ⌘Space and ⌘Tab do while a session is in front.
         sessionShortcuts = SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false)
-        sessionSpotlight = SpeedyShared.bool(SpeedyShared.sessionSpotlightKey, default: true)
-        sessionAppSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
+        // Neither ticked cannot be chosen in the window; stored that way, it is read as both.
+        let spotlight = SpeedyShared.bool(SpeedyShared.sessionSpotlightKey, default: true)
+        let appSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
+        sessionSpotlight = spotlight || !appSwitcher
+        sessionAppSwitcher = appSwitcher || !spotlight
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -443,6 +452,19 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// One of the two ticks under "Send ⌘Space and ⌘Tab" changed. With neither left there is nothing to send:
+    /// the switch goes off, and both ticks come back for the next time it is switched on.
+    private func sessionShortcutTicked(_ key: String, _ value: Bool) {
+        guard !reloading else { return }
+        if !sessionSpotlight, !sessionAppSwitcher {
+            sessionShortcuts = false
+            sessionSpotlight = true
+            sessionAppSwitcher = true
+            return
+        }
+        changed(key, value)
+    }
+
     private func apply() {
         screenshot.trigger = pasteTrigger
         screenshot.targets = pasteTargets
@@ -512,6 +534,13 @@ final class AppState: ObservableObject {
         if slot != .capture, spec == capture { return "capturing the ScreenConnect window" }
         if slot != .paste, let pasteShortcut, spec == pasteShortcut { return "pasting a screenshot into \(pasteTargetNames)" }
         if slot != .password, spec == (passwordShortcut ?? HotKeySpec.defaultPassword) { return "typing a 1Password password" }
+        // Over a session these never get as far as a shortcut of Speedy Bot's own: they go to the remote machine.
+        if sessionShortcuts {
+            if sessionSpotlight, spec == HotKeySpec(keyCode: kVK_Space, carbonModifiers: cmdKey) { return "Spotlight on the remote machine" }
+            if sessionAppSwitcher, spec.keyCode == kVK_Tab, spec.carbonModifiers == cmdKey || spec.carbonModifiers == cmdKey | shiftKey {
+                return "the app switcher on the remote machine"
+            }
+        }
         return nil
     }
 

@@ -89,7 +89,7 @@ struct MainView: View {
 
                 Divider().padding(.leading, inset)
                 FeatureRow(symbol: "command", title: "Send \(state.sessionShortcutsLabel) to the ScreenConnect session",
-                           detail: "With the pointer over a remote session, Spotlight and the app switcher open on the remote machine, not on this Mac. With the pointer anywhere else they work on this Mac as always.",
+                           detail: "With the pointer over a remote session, these go to the remote machine: on a Mac, Spotlight and the app switcher open there, not here. With the pointer anywhere else they work on this Mac as always.",
                            isOn: $state.sessionShortcuts)
                 if state.sessionShortcuts { sessionShortcutOptions }
 
@@ -305,8 +305,11 @@ struct MainView: View {
                 Text("⌘Tab: the app switcher (⇧⌘Tab goes back)").lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
             }
-            Text("Where the pointer is when you press the shortcut decides, until you let go of ⌘. On a Windows remote, ⌘ is the Windows key: ⌘Tab opens Task View and ⌘Space changes the keyboard language. Alt+Tab there is ⌥Tab, with or without this.")
+            Text("Where the pointer is when you press the shortcut decides, until you let go of ⌘. A key held down counts once. On a Windows remote ⌘ is the Windows key, so ⌘Tab is Windows+Tab (Task View) and ⌘Space is Windows+Space (the keyboard language); Alt+Tab there is ⌥Tab, with or without this. With a session in full screen, move the pointer to the top edge to use them on this Mac.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let note = state.sessionShortcutsNote {
+                Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
     }

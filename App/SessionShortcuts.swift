@@ -1,11 +1,15 @@
 import AppKit
+import ApplicationServices
 
 /// Where the pointer is when a system shortcut is pressed with a session app in front.
-/// `place` is pure, so the rule is checked on every build (--selftest).
+/// `locate` and `settle` are pure, so the rule is checked on every build (--selftest).
 enum SessionPointer {
     /// A window from the on-screen list: only what the rule needs.
     struct Window: Sendable {
+        var id: CGWindowID = 0
         var pid: pid_t
+        /// The owning app's name, as the window list gives it.
+        var owner = ""
         var layer = 0
         var alpha = 1.0
         /// CG global coordinates, like the pointer: origin at the top left of the primary display.
@@ -15,37 +19,85 @@ enum SessionPointer {
     }
 
     enum Place: String, Sendable {
-        /// Over the session window that has the keyboard: the shortcut goes to the remote machine.
-        case session
-        /// The session app's Chat or Status window (or another small window of it) is the one in front.
-        case chatWindow
-        /// The session window has the keyboard, but the pointer is somewhere else.
-        case elsewhere
-        /// Over another app's window that lies in front of the session window.
-        case otherApp
-        /// The session app has no window on this desktop.
-        case noWindow
+        /// The shortcut goes to the remote machine.
+        case session = "on the session window"
+        case chatWindow = "another window of the session app (Chat, Status) is in front"
+        case elsewhere = "not on the session window"
+        case otherApp = "on another app's window"
+        /// The menu bar, a menu, the Dock, a panel, a notification.
+        case covered = "on something of this Mac that lies over the session window"
+        case searchOpen = "this Mac's own search is open"
+        case keyboardElsewhere = "another app has the keyboard"
+        case noWindow = "the session app has no session window on this desktop"
     }
 
-    /// `windows` come front to back, the way the system lists them. `client` is the session app in front.
-    static func place(of point: CGPoint, client: pid_t, in windows: [Window]) -> Place {
-        for w in windows {
-            // Only ordinary windows count. What floats above them (the Dock, the menu bar, panels, and the
-            // see-through overlays of screen-sharing and recording tools, which cover the whole screen) is left out
-            // on purpose: the list cannot tell such an overlay from something that is really under the pointer.
-            guard w.layer == 0, w.alpha > 0.01, w.bounds.width > 1, w.bounds.height > 1 else { continue }
-            if w.pid != client {
-                if w.bounds.contains(point) { return .otherApp }
-                continue
-            }
-            // The session app's small helper windows are not what the tech is working in.
-            guard w.bounds.width >= 200, w.bounds.height >= 120 else { continue }
-            // Its frontmost real window is the one with the keyboard. A session window is at least 400 x 300; the
-            // size also keeps Chat and Status out while their names cannot be read.
-            if FocusProbe.isChatOrStatus(w.title) || w.bounds.width < 400 || w.bounds.height < 300 { return .chatWindow }
-            return w.bounds.contains(point) ? .session : .elsewhere
+    /// What a ScreenConnect session window's title starts with (SessionWindows uses the same test).
+    static let sessionTitle = "ScreenConnect - "
+    /// The apps whose panel is this Mac's own search: Spotlight up to macOS 26, Siri from macOS 27 (measured).
+    static let searchOwners: Set<String> = ["Spotlight", "Siri"]
+
+    /// What the window list says. `windows` come front to back, the way the system lists them; `displays` are
+    /// the screens' frames in the same coordinates. `client` is the session app in front, `me` is Speedy Bot.
+    static func locate(_ point: CGPoint, client: pid_t, in windows: [Window], displays: [CGRect], me: pid_t = 0) -> (place: Place, session: Window?) {
+        let visible = windows.filter { $0.alpha > 0.01 && $0.bounds.width > 1 && $0.bounds.height > 1 }
+        func fillsADisplay(_ w: Window) -> Bool { displays.contains { w.bounds.insetBy(dx: -1, dy: -1).contains($0) } }
+
+        // This Mac's search panel takes the keyboard without becoming the app in front. (Its menu-bar icon is a
+        // window of the same app; the height tells the two apart.)
+        if visible.contains(where: { searchOwners.contains($0.owner) && $0.pid != client && $0.layer > 0 && $0.bounds.height > 40 }) {
+            return (.searchOpen, nil)
         }
-        return .noWindow
+
+        // The session app's frontmost real window is the one with the keyboard. Like SessionWindows: when the
+        // titles can be read, a session window is one called "ScreenConnect - …" and the app's untitled helper
+        // windows are skipped; when they cannot (no Screen Recording permission), the size has to do.
+        let titled = visible.contains { $0.pid == client && $0.layer == 0 && $0.title.hasPrefix(sessionTitle) }
+        var found: (index: Int, window: Window)?
+        for (index, w) in visible.enumerated() where w.pid == client {
+            // An ordinary window, or one that fills a display at whatever level (a session in full screen).
+            let fullScreen = w.layer > 0 && fillsADisplay(w)
+            guard fullScreen || (w.layer == 0 && w.bounds.width >= 200 && w.bounds.height >= 120) else { continue }
+            if FocusProbe.isChatOrStatus(w.title) { return (.chatWindow, nil) }
+            if titled, !fullScreen {
+                if w.title.isEmpty { continue }
+                guard w.title.hasPrefix(sessionTitle) else { return (.chatWindow, nil) }
+            } else if w.bounds.width < 400 || w.bounds.height < 300 {
+                return (.chatWindow, nil)
+            }
+            found = (index, w)
+            break
+        }
+        guard let found else { return (.noWindow, nil) }
+        let session = found.window
+        guard session.bounds.contains(point) else { return (.elsewhere, session) }
+
+        // What lies in front of it, under the pointer?
+        for w in visible[..<found.index] where w.bounds.contains(point) && w.pid != me {
+            if w.layer > 0 {
+                // A window that spans a whole display is see-through: the Dock keeps one at all times, and
+                // screen-sharing and recording tools add their own. The list cannot say where such a window has
+                // anything in it; `settle` asks the system which window is really under the pointer.
+                if fillsADisplay(w) { continue }
+                return (.covered, session)
+            }
+            if w.layer == 0, w.pid != client { return (.otherApp, session) }
+            // The session app's own small windows do not take the pointer away from its session window.
+        }
+        return (.session, session)
+    }
+
+    /// The list's answer, corrected by two things the list cannot know (nil: not known in time).
+    /// `keyboard`: the app that has the keyboard, by Accessibility. A launcher's panel takes it without becoming
+    /// the app in front, like Spotlight. `under`: the number of the window a click at the pointer would go to.
+    static func settle(_ located: (place: Place, session: Window?), client: pid_t, keyboard: pid_t?, under: Int?, in windows: [Window]) -> Place {
+        guard located.place == .session, let session = located.session else { return located.place }
+        if let keyboard, keyboard > 0, keyboard != client { return .keyboardElsewhere }
+        if let under, under != 0, under != Int(session.id) {
+            // Another window of the session app (its toolbar strip in full screen, a helper window) still counts
+            // as the session. Anything else, also a window that is too new to be in the list, is this Mac's.
+            if windows.first(where: { Int($0.id) == under })?.pid != client { return .covered }
+        }
+        return .session
     }
 
     /// The windows on screen (this desktop), front to back.
@@ -54,51 +106,196 @@ enum SessionPointer {
         return raw.compactMap { d in
             guard let pid = d[kCGWindowOwnerPID as String] as? pid_t, let layer = d[kCGWindowLayer as String] as? Int,
                   let bd = d[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { return nil }
-            return Window(pid: pid, layer: layer, alpha: d[kCGWindowAlpha as String] as? Double ?? 1, bounds: r,
+            return Window(id: (d[kCGWindowNumber as String] as? CGWindowID) ?? 0, pid: pid,
+                          owner: d[kCGWindowOwnerName as String] as? String ?? "", layer: layer,
+                          alpha: d[kCGWindowAlpha as String] as? Double ?? 1, bounds: r,
                           title: d[kCGWindowName as String] as? String ?? "")
         }
     }
 
-    /// What the key tap asks, on its own thread, once per hold of Command: does this shortcut belong to the session?
-    /// Reads the pointer and the window list (about a millisecond) and waits for no other app.
-    static func shortcutBelongsToSession(client: pid_t, keyCode: UInt16) -> Bool {
+    /// The screens' frames, in the coordinates the pointer and the window list use.
+    static func displays() -> [CGRect] {
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success, count > 0 else { return [CGDisplayBounds(CGMainDisplayID())] }
+        return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+    }
+
+    /// An answer that another thread gives, waited for only so long.
+    private final class Asked<Value: Sendable>: @unchecked Sendable {
+        private let done = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var value: Value?
+
+        func answer(_ value: Value) {
+            lock.lock(); self.value = value; lock.unlock()
+            done.signal()
+        }
+
+        func wait(until deadline: DispatchTime) -> Value? {
+            guard done.wait(timeout: deadline) == .success else { return nil }
+            lock.lock(); defer { lock.unlock() }
+            return value
+        }
+    }
+
+    /// Accessibility is asked on a queue of its own: an app that does not answer must not hold a key press up.
+    private static let focusQueue = DispatchQueue(label: "net.fm.speedybot.session-keys.focus", qos: .userInteractive)
+    /// A question to Accessibility is still waiting for its answer.
+    private static let focusPending = Pending()
+
+    private final class Pending: @unchecked Sendable {
+        private let lock = NSLock()
+        private var busy = false
+        /// True when nobody else is asking: the caller may, and says `done()` afterwards.
+        func begin() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if busy { return false }
+            busy = true
+            return true
+        }
+        func done() { lock.lock(); busy = false; lock.unlock() }
+    }
+
+    /// The app that has the keyboard, by Accessibility. nil when Accessibility does not say.
+    static func keyboardOwner() -> pid_t? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
+        return pid
+    }
+
+    /// The number of the window a click at this point would go to, the way AppKit counts windows (see-through
+    /// windows are left out). 0 when there is none.
+    @MainActor static func windowNumber(under point: CGPoint) -> Int {
+        // AppKit's screen coordinates start at the bottom left of the primary display.
+        let flipped = NSPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        return NSWindow.windowNumber(at: flipped, belowWindowWithWindowNumber: 0)
+    }
+
+    /// How long the two second opinions are waited for, in milliseconds. Both usually answer within one or two.
+    static let secondOpinionWait = 50
+
+    /// Everything that is known when a shortcut is pressed: where the pointer is, and how that was found.
+    static func look(client: pid_t) -> (place: Place, detail: String) {
         // Straight from Quartz: WindowHitTest.pointer() can fall back on NSEvent and NSScreen, which belong to the
         // main thread.
-        guard let pointer = CGEvent(source: nil)?.location else { return false }
-        let found = Self.place(of: pointer, client: client, in: windowsOnScreen())
+        guard let pointer = CGEvent(source: nil)?.location else { return (.elsewhere, "the pointer's place is not known") }
+        let windows = windowsOnScreen()
+        let located = locate(pointer, client: client, in: windows, displays: displays(), me: getpid())
+        guard located.place == .session else { return (located.place, "window list") }
+
+        // The window list says the session. Two second opinions, asked at the same time and not waited for long.
+        let deadline = DispatchTime.now() + .milliseconds(secondOpinionWait)
+        let keyboard = Asked<pid_t?>()
+        if focusPending.begin() {
+            focusQueue.async {
+                keyboard.answer(keyboardOwner())
+                focusPending.done()
+            }
+        } else {
+            keyboard.answer(nil)
+        }
+        let under = Asked<Int>()
+        if Thread.isMainThread {
+            // Only a diagnostic run asks from here; the key taps ask from their own thread.
+            MainActor.assumeIsolated { under.answer(windowNumber(under: pointer)) }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { under.answer(windowNumber(under: pointer)) }
+            }
+        }
+        let owner = keyboard.wait(until: deadline) ?? nil
+        let number = under.wait(until: deadline)
+        let place = settle(located, client: client, keyboard: owner, under: number, in: windows)
+        var keyboardText = "not known"
+        if let owner { keyboardText = owner == client ? "the session app" : "pid \(owner)" }
+        var underText = "not known"
+        if let number { underText = number == Int(located.session?.id ?? 0) ? "the session window" : "window \(number)" }
+        return (place, "window list; keyboard: \(keyboardText); under the pointer: \(underText)")
+    }
+
+    /// What the key tap asks, on its own thread, once per hold of Command: does this shortcut belong to the session?
+    /// Takes a few milliseconds, and never more than `secondOpinionWait` of them on top of reading the window list.
+    static func shortcutBelongsToSession(client: pid_t, keyCode: UInt16) -> Bool {
+        let found = look(client: client)
         let name = keyCode == SystemShortcut.spotlight.keyCode ? "⌘Space" : "⌘Tab"
-        SpeedyShared.log.notice("session shortcuts: \(name, privacy: .public) \(found == .session ? "goes to the session" : "stays on this Mac", privacy: .public) (pointer: \(found.rawValue, privacy: .public))")
-        return found == .session
+        SpeedyShared.log.notice("session shortcuts: \(name, privacy: .public) \(found.place == .session ? "goes to the session" : "stays on this Mac", privacy: .public) (pointer: \(found.place.rawValue, privacy: .public); \(found.detail, privacy: .public))")
+        return found.place == .session
     }
 }
 
 /// ⌘Space and ⌘Tab reach the remote machine. macOS acts on both itself (Spotlight, the app switcher) before the
-/// session app ever sees them, so on their own they always work on this Mac. With this on, a key tap hands them to
+/// session app ever sees them, so on their own they always work on this Mac. With this on, key taps hand them to
 /// the session app in front while the pointer is over its session window; anywhere else they stay with this Mac.
 ///
-/// The tap only exists while the feature is on and Accessibility is allowed, and it is only switched on while a
-/// session app is the app in front. The rest of the time no key press passes through Speedy Bot at all.
+/// The taps only exist while the feature is on, Accessibility is allowed and a session app is the app in front.
+/// The rest of the time no key press passes through Speedy Bot at all, and nothing of it is left in the system
+/// while the permission is changed in System Settings.
 @MainActor
 final class SessionShortcutsController {
+    /// What the window shows under the switch. nil: nothing to say.
+    var onNote: ((String?) -> Void)?
+
     private var shortcuts: [SystemShortcut] = []
     private var paused = false
     private var tap: KeyEventTap?
-    private var observer: NSObjectProtocol?
+    private var client: pid_t = 0
+    private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    /// macOS refused the taps. Not asked again until the app in front, the permission or the switch changes.
+    private var refused = false
+    /// When macOS itself switched the taps off lately (seconds of uptime).
+    private var switchOffs: [TimeInterval] = []
+    /// Switched off by macOS three times within a minute: left alone until a session is next brought forward.
+    private var gaveUp = false
+    /// Checks in a row at which Command was down and the watcher had not noticed.
+    private var unheard = 0
+    /// A note that stays until what caused it changes, and one that only holds while it is true.
+    private var problem: String?
+    private var passing: String?
+    private var shown: String?
     /// The last thing written to the log, so each state is logged once and not on every check.
     private var logged = "off"
+    /// Counts the taps made, so a late word from old ones is not taken for the current ones.
+    private var made = 0
+    private static let needsPermission = "Needs the Accessibility permission."
+
+    /// How a shortcut gets to the session app (see KeyEventTap.Delivery). A setting without a control: the
+    /// other way is there to be tried if the ScreenConnect client ever stops taking keys the first way.
+    static var delivery: KeyEventTap.Delivery {
+        KeyEventTap.Delivery(rawValue: SpeedyShared.defaults.string(forKey: SpeedyShared.sessionKeyDeliveryKey) ?? "") ?? .process
+    }
+
+    /// The keys of the session app's own ⌘Q and ⌘H on the keyboard layout in use (see SessionKeyRouter.guarded).
+    static func guardedKeys() -> Set<UInt16> {
+        let letters: [Character] = ["q", "h"]
+        return Set(letters.compactMap { LayoutKeyMap.keyCodeWithCommand(for: $0) })
+    }
 
     /// The shortcuts that are switched on. None: the feature is off.
     func setShortcuts(_ wanted: [SystemShortcut]) {
         guard wanted != shortcuts else { return }
         shortcuts = wanted
-        let center = NSWorkspace.shared.notificationCenter
+        remove()
+        refused = false
+        gaveUp = false
+        switchOffs = []
+        problem = nil
         if wanted.isEmpty {
-            if let observer { center.removeObserver(observer) }
-            observer = nil
-        } else if observer == nil {
-            observer = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.sync() }
-            }
+            for o in observers { o.center.removeObserver(o.token) }
+            observers = []
+        } else if observers.isEmpty {
+            let workspace = NSWorkspace.shared.notificationCenter
+            observers.append((workspace, workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.appInFrontChanged() }
+            }))
+            // Posted whenever the list of apps allowed under Accessibility changes.
+            let system = DistributedNotificationCenter.default()
+            observers.append((system, system.addObserver(forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.permissionMayHaveChanged() }
+            }))
         }
         sync()
     }
@@ -111,38 +308,120 @@ final class SessionShortcutsController {
         sync()
     }
 
-    /// Brings the key tap in line with the switches, the permission and the app in front. Cheap; called whenever
-    /// one of them may have changed.
+    private func appInFrontChanged() {
+        // A new try, so what stopped the last one no longer stands.
+        if refused || gaveUp { problem = nil }
+        refused = false
+        gaveUp = false
+        switchOffs = []
+        sync()
+    }
+
+    private func permissionMayHaveChanged() {
+        // Taps must not outlive the permission: taken away under live taps, it can leave the keyboard dead.
+        remove()
+        refused = false
+        // The new state is not readable at once.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            MainActor.assumeIsolated { self?.sync() }
+        }
+    }
+
+    /// Brings the key taps in line with the switches, the permission and the app in front. Cheap; called whenever
+    /// one of them may have changed, and every second or two besides.
     func sync() {
-        guard !shortcuts.isEmpty else { remove(); note("off"); return }
-        guard Permissions.accessibilityTrusted else { remove(); note("waiting for the Accessibility permission"); return }
-        guard !paused, let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) else {
-            tap?.deactivate()
+        guard !shortcuts.isEmpty else {
+            remove()
+            passing = nil
+            show("off")
             return
         }
+        guard Permissions.canPostEvents || Permissions.accessibilityTrusted else {
+            remove()
+            refused = false
+            passing = nil
+            problem = Self.needsPermission
+            show("waiting for the Accessibility permission")
+            return
+        }
+        if problem == Self.needsPermission { problem = nil }
+        guard !paused, let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) else {
+            remove()
+            passing = nil
+            show(nil)
+            return
+        }
+        if tap != nil, client != front.processIdentifier { remove() }
         if tap == nil {
-            let made = KeyEventTap { client, keyCode in SessionPointer.shortcutBelongsToSession(client: client, keyCode: keyCode) }
-            guard let placement = made.start() else { note("macOS refused the key tap"); return }
-            tap = made
-            note("key tap ready (\(placement.rawValue))")
+            guard !refused, !gaveUp else { show(nil); return }
+            made += 1
+            let number = made
+            let new = KeyEventTap(client: front.processIdentifier, shortcuts: shortcuts, guarded: Self.guardedKeys(), delivery: Self.delivery,
+                                  decide: { client, keyCode in SessionPointer.shortcutBelongsToSession(client: client, keyCode: keyCode) },
+                                  report: { [weak self] why in
+                                      DispatchQueue.main.async { [weak self] in
+                                          MainActor.assumeIsolated { self?.switchedOff(why, taps: number) }
+                                      }
+                                  })
+            guard let placement = new.start() else {
+                refused = true
+                problem = "macOS did not let Speedy Bot watch for these shortcuts. Under System Settings > Privacy & Security > Accessibility, switch Speedy Bot off and on again."
+                show("macOS refused the key taps")
+                return
+            }
+            tap = new
+            client = front.processIdentifier
+            unheard = 0
+            problem = nil
+            show("watching for the shortcuts (\(placement.rawValue)\(new.watcherOnlyListens ? "" : "; the watcher is an active tap"))")
         }
-        tap?.activate(pid: front.processIdentifier, shortcuts: shortcuts)
-        // With a password field focused somewhere (Secure Input), macOS shows a key tap no key presses at all.
+        // A watcher that never hears Command go down is not being shown the keyboard.
+        unheard = tap?.check() == false ? unheard + 1 : 0
         if Permissions.secureInputActive {
-            note("Secure Input is on (a password field has the keyboard): the shortcuts stay on this Mac meanwhile")
-        } else if logged.hasPrefix("Secure Input is on") {
-            note("Secure Input is off again")
+            // With a password field focused somewhere (Secure Input), macOS shows the taps no key presses at all.
+            passing = "A password field has the keyboard just now (Secure Input). Until it lets go, macOS hides key presses from Speedy Bot and the shortcuts stay on this Mac."
+        } else if unheard >= 2 {
+            passing = "macOS is not showing Speedy Bot the keyboard, so the shortcuts stay on this Mac. Check Speedy Bot under System Settings > Privacy & Security > Accessibility."
+        } else {
+            passing = nil
         }
+        show(nil)
+    }
+
+    /// macOS switched the taps off by itself; they have removed themselves.
+    private func switchedOff(_ why: KeyEventTap.SwitchOff, taps number: Int) {
+        guard tap != nil, number == made else { return }
+        remove()
+        let now = ProcessInfo.processInfo.systemUptime
+        switchOffs = switchOffs.filter { now - $0 < 60 } + [now]
+        let reason = why == .tooSlow ? "an answer took too long" : "macOS wanted the keyboard"
+        if switchOffs.count >= 3 {
+            gaveUp = true
+            problem = "macOS switched Speedy Bot's watch on the keyboard off three times within a minute, so it is left off for now. It starts again the next time you bring the session to the front."
+            SpeedyShared.log.error("session shortcuts: macOS switched the key taps off three times in a minute (\(reason, privacy: .public)); left off until a session is brought forward again")
+        } else {
+            SpeedyShared.log.notice("session shortcuts: macOS switched the key taps off (\(reason, privacy: .public)); making new ones")
+        }
+        sync()
     }
 
     private func remove() {
         tap?.stop()
         tap = nil
+        client = 0
+        unheard = 0
     }
 
-    private func note(_ what: String) {
-        guard what != logged else { return }
-        logged = what
-        SpeedyShared.log.notice("session shortcuts: \(what, privacy: .public)")
+    /// Logs a change of state once, and hands the note for the window on when it changes.
+    private func show(_ state: String?) {
+        if let state, state != logged {
+            logged = state
+            SpeedyShared.log.notice("session shortcuts: \(state, privacy: .public)")
+        }
+        let note = passing ?? problem
+        guard note != shown else { return }
+        shown = note
+        if let note { SpeedyShared.log.notice("session shortcuts: \(note, privacy: .public)") }
+        onNote?(note)
     }
 }

@@ -274,72 +274,160 @@ if CommandLine.arguments.contains("--selftest") {
     expect("probe script short enough for a prompt, no quotes/percent", SessionProbe.script.contains("\"") || SessionProbe.script.contains("%") ? "bad" : "ok", "ok")
     let split = SessionProbe.parse("SPEEDYBOT\n10.1.37.46/23 gw=10.1.36.1\nhost=LAB-ROOM12 pub=")
     expect("probe split lines", "\(split?.ip.description ?? "nil")/\(split?.prefix ?? -1) \(split?.gateway ?? "nogw") \(split?.host ?? "nohost") \(split?.publicIP ?? "nopub")", "10.1.37.46/23 10.1.36.1 LAB-ROOM12 nopub")
-    // ⌘Space and ⌘Tab for the session: which key events are taken out of this Mac's stream.
+    // ⌘Space and ⌘Tab for the session: which key events are kept from this Mac, and where the pointer counts as
+    // being on the session.
     do {
         let cmd = SessionKeyRouter.command, shift = SessionKeyRouter.shift, opt = SessionKeyRouter.option, ctrl = SessionKeyRouter.control
-        let tab = UInt16(kVK_Tab), space = UInt16(kVK_Space), q = UInt16(kVK_ANSI_Q)
+        let tab = UInt16(kVK_Tab), space = UInt16(kVK_Space), q = UInt16(kVK_ANSI_Q), h = UInt16(kVK_ANSI_H)
         expect("modifier bits", [cmd, shift, ctrl, opt].map { String($0) }.joined(separator: " "),
                [CGEventFlags.maskCommand, .maskShift, .maskControl, .maskAlternate].map { String($0.rawValue) }.joined(separator: " "))
         expect("shortcut keys", "\(SystemShortcut.spotlight.keyCode) \(SystemShortcut.appSwitcher.keyCode)", "\(space) \(tab)")
-        typealias Step = (SessionKeyRouter.Kind, UInt16, UInt64)
-        /// One letter per event: R = sent to the session, - = left to this Mac. `over`: is the pointer over the
-        /// session at each event (the last answer repeats). Then how often that was asked, and the keys still down.
-        func route(_ steps: [Step], over: [Bool], shortcuts: [SystemShortcut] = [.spotlight, .appSwitcher]) -> String {
-            var router = SessionKeyRouter(shortcuts: shortcuts)
+        struct Step {
+            var kind: SessionKeyRouter.Kind, key: UInt16, flags: UInt64, repeats = false, late = false
+        }
+        func down(_ key: UInt16, _ flags: UInt64, repeats: Bool = false, late: Bool = false) -> Step {
+            Step(kind: .keyDown, key: key, flags: flags, repeats: repeats, late: late)
+        }
+        func up(_ key: UInt16, _ flags: UInt64) -> Step { Step(kind: .keyUp, key: key, flags: flags) }
+        func mods(_ flags: UInt64) -> Step { Step(kind: .flagsChanged, key: 55, flags: flags) }
+        func letter(_ verdict: SessionKeyRouter.Verdict) -> String { verdict == .redirect ? "R" : verdict == .swallow ? "x" : "-" }
+        /// One letter per event: R = sent to the session, x = sent nowhere, - = left to this Mac. `over`: is the
+        /// pointer over the session at each event (the last answer repeats). Then how often that was asked, and
+        /// the keys the session still holds.
+        func route(_ steps: [Step], over: [Bool], shortcuts: [SystemShortcut] = [.spotlight, .appSwitcher], guarded: Set<UInt16> = []) -> String {
+            var router = SessionKeyRouter(shortcuts: shortcuts, guarded: guarded)
             var asked = 0
             let out = steps.enumerated().map { i, s in
-                router.handle(s.0, keyCode: s.1, flags: s.2) { asked += 1; return over[min(i, over.count - 1)] } == .redirect ? "R" : "-"
+                letter(router.handle(s.kind, keyCode: s.key, flags: s.flags, isRepeat: s.repeats, late: s.late) { asked += 1; return over[min(i, over.count - 1)] })
             }.joined()
             return out + " asked=\(asked) down=\(router.reset())"
         }
-        let cmdDown: Step = (.flagsChanged, 55, cmd), cmdUp: Step = (.flagsChanged, 55, 0)
+        let cmdDown = mods(cmd), cmdUp = mods(0)
         // Over the session the Tab goes there; Command itself is never taken.
-        expect("cmd-tab remote", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true]), "-RR- asked=1 down=[]")
-        expect("cmd-tab local", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [false]), "---- asked=1 down=[]")
-        expect("cmd-space remote", route([cmdDown, (.keyDown, space, cmd), (.keyUp, space, cmd), cmdUp], over: [true]), "-RR- asked=1 down=[]")
+        expect("cmd-tab remote", route([cmdDown, down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "-RR- asked=1 down=[]")
+        expect("cmd-tab local", route([cmdDown, down(tab, cmd), up(tab, cmd), cmdUp], over: [false]), "---- asked=1 down=[]")
+        expect("cmd-space remote", route([cmdDown, down(space, cmd), up(space, cmd), cmdUp], over: [true]), "-RR- asked=1 down=[]")
         // One hold of Command is one decision, wherever the pointer goes meanwhile; a new hold decides again.
-        expect("latched remote", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true, true, true, false]), "-RRRR- asked=1 down=[]")
-        expect("latched local", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [false, false, false, true]), "------ asked=1 down=[]")
-        expect("new hold", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp, cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true, true, true, true, false]), "-RR----- asked=2 down=[]")
-        expect("tab then space", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, space, cmd), (.keyUp, space, cmd), cmdUp], over: [false, false, false, true]), "------ asked=1 down=[]")
-        // Shift joins mid-hold (backwards through the switcher); a held key repeats.
-        expect("shift-cmd-tab", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.flagsChanged, 56, cmd | shift), (.keyDown, tab, cmd | shift), (.keyUp, tab, cmd | shift), (.flagsChanged, 56, cmd), cmdUp], over: [true]), "-RR-RR-- asked=1 down=[]")
-        expect("repeat", route([cmdDown, (.keyDown, tab, cmd), (.keyDown, tab, cmd), (.keyDown, tab, cmd), (.keyUp, tab, cmd), cmdUp], over: [true]), "-RRRR- asked=1 down=[]")
+        expect("latched remote", route([cmdDown, down(tab, cmd), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true, true, true, false]), "-RRRR- asked=1 down=[]")
+        expect("latched local", route([cmdDown, down(tab, cmd), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [false, false, false, true]), "------ asked=1 down=[]")
+        expect("new hold", route([cmdDown, down(tab, cmd), up(tab, cmd), cmdUp, cmdDown, down(tab, cmd), up(tab, cmd), cmdUp], over: [true, true, true, true, false]), "-RR----- asked=2 down=[]")
+        expect("tab then space", route([cmdDown, down(tab, cmd), up(tab, cmd), down(space, cmd), up(space, cmd), cmdUp], over: [false, false, false, true]), "------ asked=1 down=[]")
+        // Shift joins mid-hold (backwards through the switcher).
+        expect("shift-cmd-tab", route([cmdDown, down(tab, cmd), up(tab, cmd), mods(cmd | shift), down(tab, cmd | shift), up(tab, cmd | shift), mods(cmd), cmdUp], over: [true]), "-RR-RR-- asked=1 down=[]")
+        // A held key repeats. For the session it counts once; a key that was down before Command is no shortcut
+        // at all, and the rest of that hold is this Mac's.
+        expect("repeat counts once", route([cmdDown, down(tab, cmd), down(tab, cmd, repeats: true), down(tab, cmd, repeats: true), up(tab, cmd), cmdUp], over: [true]), "-RxxR- asked=1 down=[]")
+        expect("held before command", route([down(space, 0), cmdDown, down(space, cmd, repeats: true), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "------ asked=0 down=[]")
+        expect("held through a remote hold", route([down(space, 0), cmdDown, down(tab, cmd), down(space, cmd, repeats: true), up(space, cmd), up(tab, cmd), cmdUp], over: [true]), "--Rx-R- asked=1 down=[]")
+        // A press that arrives too late to be sure this Mac has not acted on it stays here, with the rest of the hold.
+        expect("late", route([cmdDown, down(tab, cmd, late: true), up(tab, cmd), down(tab, cmd), up(tab, cmd), cmdUp], over: [true]), "------ asked=0 down=[]")
         // A release follows its press: to the session when Command came up first, to this Mac when the press stayed here.
-        expect("command up first", route([cmdDown, (.keyDown, tab, cmd), cmdUp, (.keyUp, tab, 0)], over: [true]), "-R-R asked=1 down=[]")
-        expect("local press, local release", route([cmdDown, (.keyDown, tab, cmd), cmdUp, cmdDown, (.keyUp, tab, cmd), cmdUp], over: [false]), "------ asked=1 down=[]")
+        expect("command up first", route([cmdDown, down(tab, cmd), cmdUp, up(tab, 0)], over: [true]), "-R-R asked=1 down=[]")
+        expect("local press, local release", route([cmdDown, down(tab, cmd), cmdUp, cmdDown, up(tab, cmd), cmdUp], over: [false]), "------ asked=1 down=[]")
+        // The session app's own ⌘Q and ⌘H: held back while the session has the hold, untouched otherwise.
+        expect("quit and hide held back", route([cmdDown, down(q, cmd), up(q, cmd), down(tab, cmd), down(q, cmd), down(q, cmd, repeats: true), up(q, cmd), down(h, cmd), up(h, cmd), up(tab, cmd), cmdUp], over: [true], guarded: [q, h]), "---RxxxxxR- asked=1 down=[]")
+        expect("not on this Mac's hold", route([cmdDown, down(tab, cmd), down(q, cmd), up(q, cmd), up(tab, cmd), cmdUp], over: [false], guarded: [q, h]), "------ asked=1 down=[]")
+        expect("not with other modifiers", route([cmdDown, down(tab, cmd), mods(cmd | shift), down(q, cmd | shift), up(q, cmd | shift), mods(cmd), up(tab, cmd), cmdUp], over: [true], guarded: [q]), "-R----R- asked=1 down=[]")
         // Nothing else is touched: other keys, plain Tab and Space, the same keys with other modifiers (⌃Space is the
         // Password key), and only the shortcuts that are switched on.
-        expect("other keys", route([cmdDown, (.keyDown, q, cmd), (.keyUp, q, cmd), (.keyDown, tab, cmd), (.keyDown, q, cmd), (.keyUp, q, cmd), (.keyUp, tab, cmd), cmdUp], over: [true]), "---R--R- asked=1 down=[]")
-        expect("plain keys", route([(.keyDown, tab, 0), (.keyUp, tab, 0), (.keyDown, space, 0), (.keyUp, space, 0)], over: [true]), "---- asked=0 down=[]")
-        expect("other modifiers", route([(.keyDown, space, ctrl), (.keyDown, space, cmd | opt), (.keyDown, tab, cmd | ctrl), (.keyDown, space, cmd | shift), (.keyDown, tab, cmd | opt)], over: [true]), "----- asked=0 down=[]")
-        expect("caps lock, fn, number pad", route([(.keyDown, space, cmd | 0x10000 | 0x800000 | 0x200000 | 0x100), (.keyUp, space, cmd | 0x10000)], over: [true]), "RR asked=1 down=[]")
-        expect("spotlight only", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, space, cmd), (.keyUp, space, cmd), cmdUp], over: [true], shortcuts: [.spotlight]), "---RR- asked=1 down=[]")
-        expect("none switched on", route([cmdDown, (.keyDown, tab, cmd), (.keyDown, space, cmd)], over: [true], shortcuts: []), "--- asked=0 down=[]")
-        // A key still down when the tap goes away is reported, so it can be let go on the remote.
-        expect("still down", route([cmdDown, (.keyDown, tab, cmd), (.keyDown, space, cmd)], over: [true]), "-RR asked=1 down=[48, 49]")
-        // A key without Command ends the hold even when Command's own release was never seen.
-        expect("missed command up", route([cmdDown, (.keyDown, tab, cmd), (.keyUp, tab, cmd), (.keyDown, q, 0), (.keyDown, tab, cmd), (.keyUp, tab, cmd)], over: [true, true, true, false]), "-RR--- asked=2 down=[]")
+        expect("other keys", route([cmdDown, down(q, cmd), up(q, cmd), down(tab, cmd), down(q, cmd), up(q, cmd), up(tab, cmd), cmdUp], over: [true]), "---R--R- asked=1 down=[]")
+        expect("plain keys", route([down(tab, 0), up(tab, 0), down(space, 0), up(space, 0)], over: [true]), "---- asked=0 down=[]")
+        expect("other modifiers", route([down(space, ctrl), down(space, cmd | opt), down(tab, cmd | ctrl), down(space, cmd | shift), down(tab, cmd | opt)], over: [true]), "----- asked=0 down=[]")
+        expect("caps lock, fn, number pad", route([down(space, cmd | 0x10000 | 0x800000 | 0x200000 | 0x100), up(space, cmd | 0x10000)], over: [true]), "RR asked=1 down=[]")
+        expect("spotlight only", route([cmdDown, down(tab, cmd), up(tab, cmd), down(space, cmd), up(space, cmd), cmdUp], over: [true], shortcuts: [.spotlight]), "---RR- asked=1 down=[]")
+        expect("none switched on", route([cmdDown, down(tab, cmd), down(space, cmd)], over: [true], shortcuts: []), "--- asked=0 down=[]")
+        // A key still down when the taps go away is reported, so it can be let go on the remote.
+        expect("still down", route([cmdDown, down(tab, cmd), down(space, cmd)], over: [true]), "-RR asked=1 down=[48, 49]")
 
-        // Where the pointer is. The session app is process 7; windows are listed front to back.
-        func spot(_ x: Double, _ y: Double, _ list: [SessionPointer.Window]) -> String {
-            SessionPointer.place(of: CGPoint(x: x, y: y), client: 7, in: list).rawValue
+        // The key tap is only on while a hold of Command may still go to the session, or a taken key is down.
+        var router = SessionKeyRouter(shortcuts: [.spotlight, .appSwitcher], guarded: [q])
+        func feed(_ s: Step, over: Bool) -> String {
+            let verdict = router.handle(s.kind, keyCode: s.key, flags: s.flags, isRepeat: s.repeats, late: s.late) { over }
+            return letter(verdict) + (router.wantsKeys ? "1" : "0")
         }
-        let session = SessionPointer.Window(pid: 7, bounds: CGRect(x: 100, y: 100, width: 1200, height: 800), title: "ScreenConnect - LAB-ROOM12 - Connected")
-        let chat = SessionPointer.Window(pid: 7, bounds: CGRect(x: 900, y: 300, width: 500, height: 400), title: "Chat - LAB-ROOM12")
-        let helper = SessionPointer.Window(pid: 7, bounds: CGRect(x: 0, y: 0, width: 60, height: 20))
-        let other = SessionPointer.Window(pid: 9, bounds: CGRect(x: 1000, y: 50, width: 600, height: 600))
-        let overlay = SessionPointer.Window(pid: 11, layer: 25, bounds: CGRect(x: 0, y: 0, width: 3000, height: 2000))
-        let unseen = SessionPointer.Window(pid: 9, alpha: 0, bounds: CGRect(x: 0, y: 0, width: 3000, height: 2000))
-        expect("over the session", spot(500, 500, [overlay, unseen, helper, session, other]), "session")
-        expect("beside the session", spot(50, 500, [helper, session, other]), "elsewhere")
-        expect("over another app behind it", spot(1500, 200, [session, other]), "elsewhere")
-        expect("another app's window in front", spot(1100, 200, [other, session]), "otherApp")
-        expect("session beside that window", spot(500, 500, [other, session]), "session")
-        expect("chat in front", spot(500, 500, [chat, session]), "chatWindow")
-        expect("chat behind", spot(1000, 400, [session, chat]), "session")
-        expect("small window in front, names unreadable", spot(500, 500, [SessionPointer.Window(pid: 7, bounds: CGRect(x: 400, y: 400, width: 380, height: 260)), session]), "chatWindow")
-        expect("no session window", spot(500, 500, [other, helper]), "noWindow")
+        expect("asks before command", String(router.needsDecision(.keyDown, keyCode: tab, flags: cmd)), "true")
+        expect("no question for a repeat, a release or another key",
+               [router.needsDecision(.keyDown, keyCode: tab, flags: cmd, isRepeat: true), router.needsDecision(.keyUp, keyCode: tab, flags: cmd),
+                router.needsDecision(.keyDown, keyCode: q, flags: cmd), router.needsDecision(.flagsChanged, keyCode: 55, flags: cmd)].map { String($0) }.joined(separator: " "),
+               "false false false false")
+        expect("key tap: this Mac's hold", [feed(cmdDown, over: false), feed(down(tab, cmd), over: false), feed(up(tab, cmd), over: false), feed(cmdUp, over: false)].joined(separator: " "), "-1 -0 -0 -0")
+        expect("key tap: the session's hold", [feed(cmdDown, over: true), feed(down(tab, cmd), over: true), feed(down(q, cmd), over: true), feed(cmdUp, over: true), feed(up(tab, 0), over: true), feed(up(q, 0), over: true)].joined(separator: " "), "-1 R1 x1 -1 R1 x0")
+        // A hold that began before anyone was watching stays with this Mac; the next one is asked about again.
+        _ = feed(cmdDown, over: true)
+        router.keepLocal()
+        expect("hold under way", "\(router.wantsKeys) \(router.needsDecision(.keyDown, keyCode: tab, flags: cmd)) \(feed(down(tab, cmd), over: true)) \(feed(up(tab, cmd), over: true)) \(feed(cmdUp, over: true))", "false false -0 -0 -0")
+        expect("the hold after it", "\(feed(cmdDown, over: true)) \(router.needsDecision(.keyDown, keyCode: tab, flags: cmd)) \(feed(down(tab, cmd), over: true)) \(router.needsDecision(.keyDown, keyCode: space, flags: cmd))", "-1 true R1 false")
+        // Releases that never came by (a password field took the keyboard): the session is told about its keys.
+        _ = feed(down(space, cmd), over: true)
+        _ = feed(down(q, cmd), over: true)
+        let gone = router.dropReleased { $0 == tab }
+        expect("lost releases", "\(gone) \(router.down) \(feed(up(q, cmd), over: true)) \(feed(up(space, cmd), over: true)) \(feed(up(tab, cmd), over: true)) \(feed(cmdUp, over: true))", "[49] [48] -1 -1 R1 -0")
+
+        // Where the pointer is. The session app is process 7, Speedy Bot 99; windows are listed front to back.
+        typealias W = SessionPointer.Window
+        let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        func found(_ x: Double, _ y: Double, _ list: [W], displays: [CGRect] = [screen]) -> (place: SessionPointer.Place, session: W?) {
+            SessionPointer.locate(CGPoint(x: x, y: y), client: 7, in: list, displays: displays, me: 99)
+        }
+        func spot(_ x: Double, _ y: Double, _ list: [W]) -> String { "\(found(x, y, list).place)" }
+        let session = W(id: 70, pid: 7, bounds: CGRect(x: 100, y: 100, width: 1200, height: 800), title: "ScreenConnect - LAB-ROOM12 - Connected")
+        let chat = W(id: 71, pid: 7, bounds: CGRect(x: 900, y: 300, width: 500, height: 400), title: "Chat - LAB-ROOM12")
+        let helper = W(id: 72, pid: 7, bounds: CGRect(x: 0, y: 0, width: 60, height: 20))
+        let other = W(id: 90, pid: 9, owner: "Notes", bounds: CGRect(x: 1000, y: 50, width: 600, height: 600), title: "Notes")
+        // What every Mac has on screen (measured on macOS 15, 26 and 27): the Dock's see-through window over the
+        // whole display, the menu bar, and the icons in it.
+        let dock = W(id: 20, pid: 2, owner: "Dock", layer: 20, bounds: screen)
+        let menuBar = W(id: 21, pid: 3, owner: "Window Server", layer: 24, bounds: CGRect(x: 0, y: 0, width: 1728, height: 30), title: "Menubar")
+        let spotlightIcon = W(id: 22, pid: 4, owner: "Spotlight", layer: 25, bounds: CGRect(x: 1500, y: 0, width: 30, height: 30))
+        let unseen = W(id: 91, pid: 9, alpha: 0, bounds: screen)
+        let desk = [spotlightIcon, menuBar, dock, unseen]
+        expect("over the session", spot(500, 500, desk + [helper, session, other]), "session")
+        expect("beside the session", spot(50, 500, desk + [helper, session, other]), "elsewhere")
+        expect("over another app behind it", spot(1500, 200, desk + [session, other]), "elsewhere")
+        expect("another app's window in front", spot(1100, 200, desk + [other, session]), "otherApp")
+        expect("session beside that window", spot(500, 500, desk + [other, session]), "session")
+        expect("chat in front", spot(500, 500, desk + [chat, session]), "chatWindow")
+        expect("chat behind", spot(1000, 400, desk + [session, chat]), "session")
+        // The session app's untitled windows are helpers when titles can be read; one with another name is not a session.
+        let panel = W(id: 73, pid: 7, bounds: CGRect(x: 300, y: 300, width: 500, height: 400))
+        expect("untitled helper in front", spot(500, 500, desk + [panel, session]), "session")
+        expect("another titled window in front", spot(500, 500, desk + [W(id: 74, pid: 7, bounds: panel.bounds, title: "Preferences"), session]), "chatWindow")
+        // Without the Screen Recording permission no title can be read, and the size has to do.
+        var nameless = session
+        nameless.title = ""
+        expect("names unreadable", spot(500, 500, desk + [nameless, other]), "session")
+        expect("names unreadable, small window in front", spot(500, 500, desk + [W(id: 75, pid: 7, bounds: CGRect(x: 400, y: 400, width: 380, height: 260)), nameless]), "chatWindow")
+        expect("no session window", spot(500, 500, desk + [other, helper]), "noWindow")
+        // This Mac's own things over the session: a menu, a notification, Speedy Bot's own note (which does not count).
+        let menu = W(id: 23, pid: 5, owner: "Finder", layer: 101, bounds: CGRect(x: 400, y: 30, width: 260, height: 600))
+        expect("a menu over it", spot(500, 500, [menu] + desk + [session]), "covered")
+        expect("beside the menu", spot(800, 500, [menu] + desk + [session]), "session")
+        expect("Speedy Bot's own note", spot(500, 500, [W(id: 99, pid: 99, layer: 25, bounds: menu.bounds)] + desk + [session]), "session")
+        // This Mac's search is open: Spotlight up to macOS 26, Siri on macOS 27. Its icon in the menu bar is not that.
+        expect("Spotlight open", spot(500, 500, [W(id: 24, pid: 4, owner: "Spotlight", layer: 23, bounds: CGRect(x: 564, y: 220, width: 600, height: 365))] + desk + [session]), "searchOpen")
+        expect("Siri's search open", spot(500, 500, [W(id: 25, pid: 6, owner: "Siri", layer: 23, bounds: CGRect(x: 544, y: 220, width: 640, height: 57))] + desk + [session]), "searchOpen")
+        // A session in full screen: nothing else is on screen until the pointer reaches the top edge, where the menu
+        // bar comes down over it with a strip of the session app's own below (measured).
+        let full = W(id: 76, pid: 7, bounds: screen, title: session.title)
+        let strip = W(id: 77, pid: 7, bounds: CGRect(x: 0, y: 30, width: 1728, height: 32))
+        expect("full screen", spot(500, 500, [full]), "session")
+        expect("full screen, menu bar down", spot(500, 10, [menuBar, strip, full]), "covered")
+        expect("full screen, on the strip", spot(500, 40, [menuBar, strip, full]), "session")
+        expect("full screen above the windows", spot(500, 500, [W(id: 78, pid: 7, layer: 1000, bounds: screen)] + desk), "session")
+        expect("second display", "\(found(2500, 500, desk + [W(id: 79, pid: 7, bounds: CGRect(x: 1728, y: 0, width: 1920, height: 1080), title: session.title)], displays: [screen, CGRect(x: 1728, y: 0, width: 1920, height: 1080)]).place)", "session")
+
+        // Two things the window list cannot know: which app has the keyboard, and which window a click would reach.
+        let list = desk + [helper, session, other]
+        let onSession = found(500, 500, list)
+        func settled(keyboard: pid_t?, under: Int?) -> String { "\(SessionPointer.settle(onSession, client: 7, keyboard: keyboard, under: under, in: list))" }
+        expect("nothing known", settled(keyboard: nil, under: nil), "session")
+        expect("both agree", settled(keyboard: 7, under: 70), "session")
+        expect("a launcher has the keyboard", settled(keyboard: 12, under: 70), "keyboardElsewhere")
+        expect("the session app's own window on top", settled(keyboard: 7, under: 72), "session")
+        expect("the Dock is really there", settled(keyboard: 7, under: 20), "covered")
+        expect("a window too new for the list", settled(keyboard: 7, under: 555), "covered")
+        expect("no window found", settled(keyboard: 7, under: 0), "session")
+        expect("never upgrades", "\(SessionPointer.settle(found(50, 500, list), client: 7, keyboard: 7, under: 70, in: list))", "elsewhere")
     }
     for f in failures { print("FAIL \(f)") }
     // Shortcuts pressed in a session must not leave a bare Windows-key or Alt tap on the remote.
@@ -794,6 +882,75 @@ if CommandLine.arguments.contains("--test-background-paste") {
     ChatSend.releaseAccessibility(wait: true)
     print(worked.map { "bg-paste: RESULT: method \($0) put the picture in with ChatGPT in the background" } ?? "bg-paste: RESULT: neither method pasted with ChatGPT in the background")
     exit(worked == nil ? 1 : 0)
+}
+
+// `--check-session-keys [front] [keep]`: with a ScreenConnect session in front, watch ⌘Space and ⌘Tab for a minute
+// and say what became of each press. Nothing is typed for you: the keys you press are the test, and the remote
+// screen shows whether they arrived. `front` hands them over the other way (KeyEventTap.Delivery), in case the
+// first does nothing on the remote; `keep` makes Speedy Bot itself use the way this run used from now on.
+if let at = CommandLine.arguments.firstIndex(of: "--check-session-keys") {
+    diagnosticRun()
+    let words = CommandLine.arguments.dropFirst(at + 1)
+    let delivery: KeyEventTap.Delivery = words.contains("front") ? .frontApp : .process
+    let way = delivery == .process ? "posted to the session app's process" : "put back for the app that has the keyboard"
+    func idle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    print("session-keys: Accessibility \(Permissions.accessibilityTrusted ? "allowed" : "NOT allowed"); may post keys: \(Permissions.canPostEvents ? "yes" : "no"); Secure Input: \(Permissions.secureInputActive ? "ON (a password field has the keyboard, and macOS hides key presses meanwhile)" : "off")")
+    guard Permissions.accessibilityTrusted || Permissions.canPostEvents else {
+        print("session-keys: the app this is run from (Terminal, say) has to be allowed under System Settings > Privacy & Security > Accessibility")
+        exit(2)
+    }
+    if SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false) {
+        print("session-keys: Speedy Bot's own switch for this is on; while this check runs, the check gets the keys first")
+    }
+    print("session-keys: bring a ScreenConnect session to the front (waiting up to a minute)")
+    var inFront: NSRunningApplication?
+    for _ in 0..<240 where inFront == nil {
+        if let front = NSWorkspace.shared.frontmostApplication, FrontmostAppGate.isScreenConnect(front) { inFront = front } else { idle(0.25) }
+    }
+    guard let session = inFront else {
+        print("session-keys: no ScreenConnect session came to the front")
+        exit(2)
+    }
+    let pid = session.processIdentifier
+    for w in SessionPointer.windowsOnScreen() where w.pid == pid {
+        print("session-keys: its window \(w.id): layer \(w.layer), \(Int(w.bounds.width)) x \(Int(w.bounds.height)) at \(Int(w.bounds.minX)),\(Int(w.bounds.minY)), \(w.title.isEmpty ? "no title" : "\"\(w.title)\"")")
+    }
+    let now = SessionPointer.look(client: pid)
+    print("session-keys: the pointer is \(now.place.rawValue) (\(now.detail))")
+    // @Sendable: the key taps call this from their own thread.
+    @Sendable func name(_ keyCode: UInt16) -> String {
+        keyCode == SystemShortcut.spotlight.keyCode ? "Space" : keyCode == SystemShortcut.appSwitcher.keyCode ? "Tab" : "key \(keyCode)"
+    }
+    let tap = KeyEventTap(client: pid, shortcuts: [.spotlight, .appSwitcher], guarded: SessionShortcutsController.guardedKeys(), delivery: delivery,
+                          decide: { client, keyCode in
+                              let found = SessionPointer.look(client: client)
+                              print("session-keys: ⌘\(name(keyCode)) pressed with the pointer \(found.place.rawValue) (\(found.detail)): \(found.place == .session ? "this hold of ⌘ goes to the session" : "left to this Mac")")
+                              return found.place == .session
+                          },
+                          report: { why in print("session-keys: macOS switched the key taps off (\(why == .tooSlow ? "an answer took too long" : "it wanted the keyboard")); the check ends here") },
+                          trace: { keyCode, down, verdict in
+                              print("session-keys:   \(name(keyCode)) \(down ? "press" : "release") \(verdict == .redirect ? "sent to the session" : "held back (the session app's own ⌘Q and ⌘H)")")
+                          })
+    guard let placement = tap.start() else {
+        print("session-keys: macOS refused the key taps (the Accessibility permission, see above)")
+        exit(1)
+    }
+    print("session-keys: watching \(placement.rawValue); keys for the session are \(way)")
+    print("session-keys: for the next 60 seconds, press ⌘Space and ⌘Tab with the pointer over the session, then with it somewhere else")
+    for _ in 0..<60 {
+        idle(1)
+        if !tap.check() { print("session-keys: ⌘ is down, and macOS has not told this check so (Secure Input, or the permission)") }
+    }
+    tap.stop()
+    if words.contains("keep") {
+        SpeedyShared.defaults.set(delivery.rawValue, forKey: SpeedyShared.sessionKeyDeliveryKey)
+        print("session-keys: Speedy Bot itself now hands these keys over this way (\(way)), from the next time a session comes to the front")
+    } else if delivery == .process {
+        print("session-keys: done. If the remote did nothing with the presses reported as sent, try the other way of handing them over: run this again with the word front after it")
+    } else {
+        print("session-keys: done. If this way worked and the first did not, run this once more with the words front keep after it, and Speedy Bot itself will use it")
+    }
+    exit(0)
 }
 
 // `--restore-screenshot-settings`: put the screenshot settings back without starting the app (used by uninstall).
