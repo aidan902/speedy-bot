@@ -472,7 +472,7 @@ if CommandLine.arguments.contains("--selftest") {
         // The pointer's own picture can be a window of the system's, and then it is under the pointer wherever
         // that goes (measured). It covers nothing; what lies under it still does.
         let cursor = W(id: 26, pid: 3, owner: "Window Server", layer: SessionPointer.cursorLevel, bounds: CGRect(x: 495, y: 495, width: 17, height: 23))
-        expect("the pointer's level is above all others", String(SessionPointer.cursorLevel >= 2_000_000_000), "true")
+        expect("the pointer's level is far above any ordinary window", String(SessionPointer.cursorLevel >= 2_000_000_000), "true")
         expect("the pointer's own picture", spot(500, 500, [cursor] + desk + [session]), "session")
         expect("a menu under the pointer's picture", spot(500, 500, [cursor, menu] + desk + [session]), "covered")
         // The screenshot tool (⇧⌘4, ⇧⌘5) lays a window over the whole screen, and leaves it there for seconds after
@@ -1074,7 +1074,14 @@ if let at = CommandLine.arguments.firstIndex(of: "--check-session-keys") {
                           },
                           report: { why in print("session-keys: macOS switched the key taps off (\(why == .tooSlow ? "an answer took too long" : "it wanted the keyboard")); the check ends here") },
                           trace: { keyCode, down, verdict in
-                              print("session-keys:   \(name(keyCode)) \(down ? "press" : "release") \(verdict == .redirect ? "sent to the session" : "held back (the session app's own ⌘Q and ⌘H)")")
+                              let what = verdict == .redirect ? "sent to the session"
+                                  : name(keyCode).hasPrefix("key") ? "held back (it would quit or hide the session app on this Mac)"
+                                  : !down ? "dropped, like its press"
+                                  : "dropped (a key held down counts once on the remote, or the press came too late)"
+                              print("session-keys:   \(name(keyCode)) \(down ? "press" : "release") \(what)")
+                          },
+                          kept: { why in
+                              print("session-keys: this hold of ⌘ is left to this Mac without asking where the pointer is: \(why.rawValue)")
                           })
     guard let placement = tap.start() else {
         print("session-keys: macOS refused the key taps (the Accessibility permission, see above)")

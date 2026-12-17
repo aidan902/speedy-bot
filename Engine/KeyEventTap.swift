@@ -13,7 +13,8 @@
 // follows Command the way fingers press it. A key that goes down in the very same instant as Command can get
 // by before the key tap is on: this Mac then acts on it, and the whole hold is kept here. `watch` finds the key
 // down already as Command goes down; where the system has not listed it yet, the router sees its release come
-// by without its press.
+// by without its press. A press and release that both get by (a program can send them that fast, fingers
+// cannot) leave no trace: a second press later in that hold is then asked about like any other.
 // The system's list of held keys follows a press only once the press is past the taps (measured there with
 // keys entered by a program; a real keyboard could not be tried). So a "not down" answer about the very press a
 // tap is looking at is never acted on, and the list is believed about a key this tap took out of the stream only
@@ -43,10 +44,24 @@ public final class KeyEventTap: @unchecked Sendable {
     /// Told, on the taps' thread, of every key press and release that was kept from this Mac: sent to the
     /// session (`.redirect`) or dropped (`.swallow`). For `--check-session-keys`; it must return at once.
     public typealias Trace = @Sendable (_ keyCode: UInt16, _ down: Bool, _ verdict: SessionKeyRouter.Verdict) -> Void
+    /// Told, on the taps' thread, when a hold of Command is kept on this Mac by one of the rules here, without
+    /// `decide` being asked. For `--check-session-keys`; it must return at once.
+    public typealias Kept = @Sendable (_ why: KeptHere) -> Void
 
-    /// Where the taps sit. The earliest point comes first: there a key is caught even when it follows Command
-    /// within the same millisecond. (Apple's reference keeps that point for root, but an app with the
-    /// Accessibility permission is given it; the login session is what is left if macOS ever refuses.)
+    /// Why a hold of Command stays on this Mac without the pointer being asked.
+    public enum KeptHere: String, Sendable {
+        case downBeforeCommand = "a shortcut key was down before ⌘ was"
+        case otherKeyUnseen = "another shortcut key is down whose press did not come by in this hold"
+        case releaseUnseenPress = "a shortcut key was let go whose press never came by"
+        case tooLate = "a key press reached Speedy Bot too late to be sent to the session safely"
+        case heldBeforeCommand = "a shortcut key has been held down since before ⌘ was"
+        case screenshot = "a screenshot was started in this hold"
+    }
+
+    /// Where the taps sit. The earliest point comes first: there a key that follows Command by about a millisecond
+    /// is caught (one in the very same instant may not be, see the top of this file). (Apple's reference keeps
+    /// that point for root, but an app with the Accessibility permission is given it; the login session is what is
+    /// left if macOS ever refuses.)
     public enum Placement: String, Sendable, CaseIterable {
         case system = "where keyboard events enter the system"
         case session = "where keyboard events enter the login session"
@@ -80,6 +95,7 @@ public final class KeyEventTap: @unchecked Sendable {
     private let decide: Decide
     private let report: Report
     private let trace: Trace?
+    private let kept: Kept?
     private let lock = NSLock()
     // Everything below is guarded by `lock`.
     private var router: SessionKeyRouter
@@ -107,12 +123,13 @@ public final class KeyEventTap: @unchecked Sendable {
 
     /// `client`: the session app the shortcuts go to. `guarded`: see SessionKeyRouter.guarded.
     public init(client: pid_t, shortcuts: [SystemShortcut], guarded: Set<UInt16> = [], delivery: Delivery = .process,
-                decide: @escaping Decide, report: @escaping Report, trace: Trace? = nil) {
+                decide: @escaping Decide, report: @escaping Report, trace: Trace? = nil, kept: Kept? = nil) {
         self.client = client
         self.delivery = delivery
         self.decide = decide
         self.report = report
         self.trace = trace
+        self.kept = kept
         router = SessionKeyRouter(shortcuts: shortcuts, guarded: guarded)
     }
 
@@ -121,8 +138,16 @@ public final class KeyEventTap: @unchecked Sendable {
     }
 
     private static var now: UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+    /// Running under Rosetta. The clock's ticks then read as nanoseconds here, while a key from the keyboard may
+    /// still be stamped in the chip's own ticks, which on Apple silicon last 125/3 ns (its 24 MHz clock).
+    private static let translated: Bool = {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("sysctl.proc_translated", &value, &size, nil, 0) == 0 && value == 1
+    }()
     /// How many nanoseconds a tick of the system's clock lasts: numer / denom.
     private static let ticks: (numer: UInt32, denom: UInt32) = {
+        if translated { return (125, 3) }
         var info = mach_timebase_info_data_t()
         guard mach_timebase_info(&info) == KERN_SUCCESS, info.numer > 0, info.denom > 0 else { return (1, 1) }
         return (info.numer, info.denom)
@@ -130,7 +155,9 @@ public final class KeyEventTap: @unchecked Sendable {
 
     /// How long ago a key event happened (see EventAge), in nanoseconds. nil: its stamp does not say.
     private static func age(of event: CGEvent, now: UInt64) -> (nanoseconds: UInt64, unit: EventAge.Unit)? {
-        EventAge.of(stamp: event.timestamp, nowNanos: now, nowTicks: mach_absolute_time(), tickNumer: ticks.numer, tickDenom: ticks.denom)
+        // Under Rosetta the ticks are worked out from the same clock, as the chip would count them.
+        let nowTicks = translated ? now / 125 * 3 : mach_absolute_time()
+        return EventAge.of(stamp: event.timestamp, nowNanos: now, nowTicks: nowTicks, tickNumer: ticks.numer, tickDenom: ticks.denom)
     }
 
     /// Modifier-key presses and releases on the keyboard itself, as the system counts them.
@@ -354,8 +381,14 @@ public final class KeyEventTap: @unchecked Sendable {
         if !wasDown, router.commandIsDown, router.wantsKeys, shortcutKeyIsDownUnseen() {
             router.keepLocal()
             setKeys()
-            SpeedyShared.log.notice("session shortcuts: a shortcut key was down before ⌘ was; this hold of Command stays on this Mac")
+            keptHere(.downBeforeCommand)
         }
+    }
+
+    /// Call with the lock held. The hold of Command in progress stays on this Mac by a rule here, not by the pointer.
+    private func keptHere(_ why: KeptHere) {
+        SpeedyShared.log.notice("session shortcuts: \(why.rawValue, privacy: .public); this hold of Command stays on this Mac")
+        kept?(why)
     }
 
     /// Call with the lock held. One of the shortcut keys is down, and the router knows of no press of it. `except`:
@@ -391,18 +424,19 @@ public final class KeyEventTap: @unchecked Sendable {
             release(router.dropReleased { $0 != keyCode })
             listed.remove(keyCode)
         }
-        var answer = false
+        var answer = false, asked = false
         if !late, router.needsDecision(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat) {
             if shortcutKeyIsDownUnseen(except: keyCode) {
                 // The other shortcut's key is down and its press did not come by in this hold: most likely it went
                 // down with Command, before the keys were being watched, and this Mac is acting on it. This one
                 // stays here with it, so the hold is on one machine whichever way it was.
                 router.keepLocal()
-                SpeedyShared.log.notice("session shortcuts: another shortcut key is down whose press did not come by in this hold; this hold of Command stays on this Mac")
+                keptHere(.otherKeyUnseen)
             } else {
                 // Asked without the lock: the answer may take a few milliseconds, and stop() must never wait for it.
                 lock.unlock()
                 answer = decide(client, keyCode)
+                asked = true
                 late = Self.now - arrived > Self.patience
                 lock.lock()
                 guard !stopped else { lock.unlock(); return false }
@@ -411,11 +445,14 @@ public final class KeyEventTap: @unchecked Sendable {
         defer { lock.unlock() }
         let open = router.holdIsOpen
         let verdict = router.handle(kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat, late: late, decide: { answer })
+        if open, !router.holdIsOpen, !asked || late {
+            // The router made the hold this Mac's by a rule of its own (an answer that came too late included).
+            keptHere(kind == .keyUp ? .releaseUnseenPress
+                     : !router.isShortcut(keyCode: keyCode, flags: flags) ? .screenshot
+                     : late ? .tooLate : .heldBeforeCommand)
+        }
         if kind == .keyUp {
             listed.remove(keyCode)
-            if open, !router.holdIsOpen {
-                SpeedyShared.log.notice("session shortcuts: a shortcut key was let go whose press never came by; this hold of Command stays on this Mac")
-            }
         } else if verdict != .pass, router.holds(keyCode), CGEventSource.keyState(.hidSystemState, key: CGKeyCode(keyCode)) {
             // The system lists this key as down although its press stops here: its list can be believed about it.
             listed.insert(keyCode)
@@ -428,12 +465,8 @@ public final class KeyEventTap: @unchecked Sendable {
             deliver(event)
         }
         if verdict != .pass { trace?(keyCode, kind == .keyDown, verdict) }
-        if late, kind == .keyDown, router.isShortcut(keyCode: keyCode, flags: flags) {
-            if verdict == .pass {
-                SpeedyShared.log.notice("session shortcuts: a key press reached Speedy Bot too late to be sent to the session safely; this hold of Command stays on this Mac")
-            } else if !isRepeat {
-                SpeedyShared.log.notice("session shortcuts: a key press reached Speedy Bot too late to be sent to the session safely; the session has this hold of Command, so the press was dropped")
-            }
+        if late, kind == .keyDown, !isRepeat, verdict != .pass, router.isShortcut(keyCode: keyCode, flags: flags) {
+            SpeedyShared.log.notice("session shortcuts: a key press reached Speedy Bot too late to be sent to the session safely; the session has this hold of Command, so the press was dropped")
         }
         if !router.commandIsDown { tidy() }
         setKeys()
