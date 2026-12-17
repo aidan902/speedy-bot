@@ -437,7 +437,11 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         }
     }
 
-    private var panel: NSPanel?
+    private var panel: NSPanel? {
+        didSet { if (panel == nil) != (oldValue == nil) { onOpenChange?(panel != nil) } }
+    }
+    /// Told whenever the search opens or closes (true: it is up now).
+    var onOpenChange: ((Bool) -> Void)?
     private var model: Model?
     private var keyMonitor: Any?
     /// Return was pressed; its pick waits for the key to come up.

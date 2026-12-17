@@ -72,6 +72,29 @@ final class AppState: ObservableObject {
     }
     /// One shortcut captures the whole ScreenConnect session window.
     @Published var captureWindow: Bool { didSet { changed(SpeedyShared.captureWindowKey, captureWindow) } }
+    /// ⌘Space and ⌘Tab go to the remote machine while the pointer is over the ScreenConnect session.
+    @Published var sessionShortcuts: Bool { didSet { changed(SpeedyShared.sessionShortcutsKey, sessionShortcuts) } }
+    /// Which of the two: ⌘Space (Spotlight), ⌘Tab (the app switcher, with ⇧⌘Tab to go back).
+    @Published var sessionSpotlight: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionSpotlightKey, sessionSpotlight) } }
+    @Published var sessionAppSwitcher: Bool { didSet { sessionShortcutTicked(SpeedyShared.sessionAppSwitcherKey, sessionAppSwitcher) } }
+    /// Why those shortcuts are not reaching the session, when they are not (shown under the switch).
+    @Published private(set) var sessionShortcutsNote: String?
+    /// "⌘Space and ⌘Tab", or the one of them that is ticked.
+    var sessionShortcutsLabel: String {
+        switch (sessionSpotlight, sessionAppSwitcher) {
+        case (true, false): return "⌘Space"
+        case (false, true): return "⌘Tab"
+        default: return "⌘Space and ⌘Tab"
+        }
+    }
+    /// What the switch does, in a sentence, for the shortcuts that are ticked.
+    var sessionShortcutsDetail: String {
+        switch (sessionSpotlight, sessionAppSwitcher) {
+        case (true, false): return "With the pointer over a remote session, ⌘Space goes to the remote machine: on a Mac, Spotlight opens there, not here. With the pointer anywhere else it works on this Mac as always."
+        case (false, true): return "With the pointer over a remote session, ⌘Tab goes to the remote machine: on a Mac, the app switcher opens there, not here. With the pointer anywhere else it works on this Mac as always."
+        default: return "With the pointer over a remote session, these go to the remote machine: on a Mac, Spotlight and the app switcher open there, not here. With the pointer anywhere else they work on this Mac as always."
+        }
+    }
     /// Install new versions automatically, and whether beta versions count as new versions.
     @Published var autoUpdate: Bool { didSet { changed(SpeedyShared.autoUpdateKey, autoUpdate) } }
     @Published var betaUpdates: Bool { didSet { changed(SpeedyShared.betaUpdatesKey, betaUpdates) } }
@@ -151,6 +174,11 @@ final class AppState: ObservableObject {
     private lazy var screenshot = ScreenshotPasteController(state: self)
     private lazy var typer = RemoteTypingController(state: self)
     private lazy var capture = WindowCaptureController(state: self)
+    private lazy var sessionKeys: SessionShortcutsController = {
+        let keys = SessionShortcutsController()
+        keys.onNote = { [weak self] note in self?.sessionShortcutsNote = note }
+        return keys
+    }()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var reloading = false
     private var permissionTimer: Timer?
@@ -160,6 +188,13 @@ final class AppState: ObservableObject {
         staleDoubleClick = SpeedyShared.bool(SpeedyShared.staleDoubleClickKey, default: true)
         staleAfterSeconds = min(max(SpeedyShared.defaults.object(forKey: SpeedyShared.staleAfterKey) as? Int ?? 30, 1), 1800)
         captureWindow = SpeedyShared.bool(SpeedyShared.captureWindowKey, default: true)
+        // Off until the tech asks for it: it changes what ⌘Space and ⌘Tab do while a session is in front.
+        sessionShortcuts = SpeedyShared.bool(SpeedyShared.sessionShortcutsKey, default: false)
+        // Neither ticked cannot be chosen in the window; stored that way, it is read as both.
+        let spotlight = SpeedyShared.bool(SpeedyShared.sessionSpotlightKey, default: true)
+        let appSwitcher = SpeedyShared.bool(SpeedyShared.sessionAppSwitcherKey, default: true)
+        sessionSpotlight = spotlight || !appSwitcher
+        sessionAppSwitcher = appSwitcher || !spotlight
         captureShortcut = HotKeySpec.load(.capture).flatMap { $0.leavesBareModifierTapOnRemote ? nil : $0 }
         autoUpdate = SpeedyShared.bool(SpeedyShared.autoUpdateKey, default: true)
         // Someone running a build Apple has not notarized is a beta tester; a notarized install stays on full releases.
@@ -259,6 +294,7 @@ final class AppState: ObservableObject {
         typer.setEnabled(false)
         typer.setPasswordEnabled(false)
         capture.setEnabled(false)
+        sessionKeys.setShortcuts([])
         ScreencapturePrefs.restore()
         SpeedyShared.defaults.set(false, forKey: SpeedyShared.appRunningKey)
         reloadControl()
@@ -424,6 +460,19 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// One of the two ticks under "Send ⌘Space and ⌘Tab" changed. With neither left there is nothing to send:
+    /// the switch goes off, and both ticks come back for the next time it is switched on.
+    private func sessionShortcutTicked(_ key: String, _ value: Bool) {
+        guard !reloading else { return }
+        if !sessionSpotlight, !sessionAppSwitcher {
+            sessionShortcuts = false
+            sessionSpotlight = true
+            sessionAppSwitcher = true
+            return
+        }
+        changed(key, value)
+    }
+
     private func apply() {
         screenshot.trigger = pasteTrigger
         screenshot.targets = pasteTargets
@@ -461,7 +510,17 @@ final class AppState: ObservableObject {
         typer.setEnabled(active && remoteTyping)
         typer.setPasswordEnabled(masterEnabled && remoteTyping)
         capture.setEnabled(active && captureWindow && screenConnectOpen)
+        var keys: [SystemShortcut] = []
+        if active && sessionShortcuts {
+            if sessionSpotlight { keys.append(.spotlight) }
+            if sessionAppSwitcher { keys.append(.appSwitcher) }
+        }
+        sessionKeys.setShortcuts(keys)
     }
+
+    /// The 1Password search opened or closed. While it is up it has the keyboard, so ⌘Space and ⌘Tab are not handed
+    /// to the session behind it.
+    func passwordSearchChanged(open: Bool) { sessionKeys.setPaused(open) }
 
     /// The capture shortcut was used: the screenshot that follows was taken from the session.
     func noteSessionCapture() { screenshot.noteSessionCapture() }
@@ -483,6 +542,13 @@ final class AppState: ObservableObject {
         if slot != .capture, spec == capture { return "capturing the ScreenConnect window" }
         if slot != .paste, let pasteShortcut, spec == pasteShortcut { return "pasting a screenshot into \(pasteTargetNames)" }
         if slot != .password, spec == (passwordShortcut ?? HotKeySpec.defaultPassword) { return "typing a 1Password password" }
+        // Over a session these never get as far as a shortcut of Speedy Bot's own: they go to the remote machine.
+        if sessionShortcuts {
+            if sessionSpotlight, spec == HotKeySpec(keyCode: kVK_Space, carbonModifiers: cmdKey) { return "Spotlight on the remote machine" }
+            if sessionAppSwitcher, spec.keyCode == kVK_Tab, spec.carbonModifiers == cmdKey || spec.carbonModifiers == cmdKey | shiftKey {
+                return "the app switcher on the remote machine"
+            }
+        }
         return nil
     }
 
@@ -681,6 +747,8 @@ final class AppState: ObservableObject {
             accessibilityGranted = now
             SpeedyShared.log.notice("accessibility permission is now \(now ? "granted" : "missing", privacy: .public)")
         }
+        // The key tap for ⌘Space and ⌘Tab follows the permission, and a missed app switch is caught up with here.
+        sessionKeys.sync()
     }
 
     func requestAccessibility() {

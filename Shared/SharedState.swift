@@ -66,6 +66,13 @@ enum SpeedyShared {
     static let staleAfterKey = "staleAfterSeconds"
     /// One shortcut captures the whole ScreenConnect session window.
     static let captureWindowKey = "captureWindow"
+    /// ⌘Space and ⌘Tab go to the remote machine while the pointer is over the ScreenConnect session, and which of the two.
+    static let sessionShortcutsKey = "sessionShortcuts"
+    static let sessionSpotlightKey = "sessionSpotlight"
+    static let sessionAppSwitcherKey = "sessionAppSwitcher"
+    /// How those shortcuts are handed to the session app: unset or "process" (posted to its process), or "front"
+    /// (put back for the app that has the keyboard). No control in the window; `--check-session-keys` tries both.
+    static let sessionKeyDeliveryKey = "sessionKeyDelivery"
     /// Install new versions by themselves; and whether beta versions count.
     static let autoUpdateKey = "autoUpdate"
     static let betaUpdatesKey = "betaUpdates"

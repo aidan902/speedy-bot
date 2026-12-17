@@ -88,6 +88,12 @@ struct MainView: View {
                 }
 
                 Divider().padding(.leading, inset)
+                FeatureRow(symbol: "command", title: "Send \(state.sessionShortcutsLabel) to the ScreenConnect session",
+                           detail: state.sessionShortcutsDetail,
+                           isOn: $state.sessionShortcuts)
+                if state.sessionShortcuts { sessionShortcutOptions }
+
+                Divider().padding(.leading, inset)
                 FeatureRow(symbol: "folder.badge.plus", title: "Save screenshots for documentation",
                            detail: "Every screenshot is also filed under SpeedyBot Documentation, in a folder named for the incident, as evidence or for internal and external write-ups.",
                            isOn: $state.saveScreenshots)
@@ -281,6 +287,27 @@ struct MainView: View {
                  : "Off: screenshots go straight to the clipboard instead of being saved, so the paste is instant.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let note = state.screenshotNote {
+                Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 12)
+    }
+
+    private var sessionShortcutOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "⌘Space: Spotlight", isOn: $state.sessionSpotlight, size: 22, emptyWhenOff: true)
+                Text("⌘Space: Spotlight").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                RoundToggle(symbol: "checkmark", label: "⌘Tab: the app switcher", isOn: $state.sessionAppSwitcher, size: 22, emptyWhenOff: true)
+                Text("⌘Tab: the app switcher (⇧⌘Tab goes back)").lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            Text("Where the pointer is when you press the shortcut decides, until you let go of ⌘. A key held down counts once. On a Windows remote ⌘ is the Windows key, so ⌘Tab is Windows+Tab (Task View) and ⌘Space is Windows+Space (the keyboard language); Alt+Tab there is ⌥Tab, with or without this. With a session in full screen, move the pointer to the top edge to use them on this Mac.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let note = state.sessionShortcutsNote {
                 Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
