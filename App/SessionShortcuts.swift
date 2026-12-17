@@ -362,11 +362,12 @@ enum SessionPointer {
     }
 
     /// What the key taps ask at a press of ⌘ or ⌥, or of ⌘V: is the pointer on the session window, and is the machine
-    /// behind it Windows (by SessionOSBook: read off its screen, or set by the tech; Windows until known otherwise)?
-    static func sessionUnderPointer(client: pid_t) -> (onSession: Bool, windows: Bool) {
+    /// behind it known to be Windows, or a Mac (by SessionOSBook: read off its screen, or set by the tech)?
+    static func sessionUnderPointer(client: pid_t) -> (onSession: Bool, windows: Bool, mac: Bool) {
         let found = lookAtSession(client: client)
-        guard found.place == .session else { return (false, false) }
-        return (true, SessionOSBook.shared.os(forTitle: found.title) == .windows)
+        guard found.place == .session else { return (false, false, false) }
+        let os = SessionOSBook.shared.os(forTitle: found.title)
+        return (true, os == .windows, os == .mac)
     }
 
     /// What the key tap asks, on its own thread, once per hold of Command: does this shortcut belong to the session?

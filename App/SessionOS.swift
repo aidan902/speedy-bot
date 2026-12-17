@@ -29,6 +29,13 @@ enum RemoteOS: String, Sendable {
            !squashed.contains(where: { $0.contains("microsoft") || $0.contains("forgot") || $0.contains("signin") || $0.contains("bitlocker") }) {
             return .mac
         }
+        // A Mac's menu-bar clock, top right: "Thu Dec 17 1:11 PM" (or "Thu 17 Dec 13:11"). Windows keeps its clock at
+        // the bottom, as a time over a date.
+        let weekdays = "(mon|tue|wed|thu|fri|sat|sun)", months = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+        let menuClock = "^\(weekdays)\\s+(\(months)\\s+\\d{1,2}|\\d{1,2}\\s+\(months))\\s+\\d{1,2}:\\d{2}(\\s*[ap]\\.?m\\.?)?$"
+        if lines.contains(where: { $0.top < 0.08 && $0.text.trimmingCharacters(in: .whitespaces).lowercased().range(of: menuClock, options: .regularExpression) != nil }) {
+            return .mac
+        }
         // A Mac's menu bar: Finder's own name in it. (File, View and Help alone are any Windows console's menus.)
         var menu = Set<String>()
         for line in lines where line.top < 0.08 {
@@ -65,10 +72,12 @@ final class SessionOSBook: @unchecked Sendable {
         return entries[machine]
     }
 
-    /// What the machine behind a session window title is; Windows until it is known to be a Mac (most are Windows).
-    func os(forTitle title: String) -> RemoteOS {
-        guard let machine = PickMemory.machine(fromTitle: title) else { return .windows }
-        return entry(machine: machine)?.os ?? .windows
+    /// What the machine behind a session window title is. nil until known: then keys go to it as they always did
+    /// (a guess either way does harm: a Mac taken for Windows gets ⌘S for ⌘Space, Windows taken for a Mac gets the
+    /// Windows key pressed alone).
+    func os(forTitle title: String) -> RemoteOS? {
+        guard let machine = PickMemory.machine(fromTitle: title) else { return nil }
+        return entry(machine: machine)?.os
     }
 
     /// Remembers what a machine is. One read off the screen never overrides the tech's own choice.
@@ -100,7 +109,7 @@ enum SessionOSDetector {
         let windowID = window.windowID
         Task {
             guard let lines = await SessionProbe.screenLines(windowID: windowID), let os = RemoteOS.classify(lines) else {
-                SpeedyShared.log.notice("session OS: could not tell from the screen yet; counted as Windows")
+                SpeedyShared.log.notice("session OS: could not tell from the screen yet; keys go to it unchanged until known")
                 return
             }
             SessionOSBook.shared.set(os, machine: machine, byTech: false)

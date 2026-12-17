@@ -61,9 +61,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         // What the session in front runs: Windows turns ⌘C into Ctrl+C there, a Mac takes ⌘ shortcuts as they are.
         if state.masterEnabled, state.sessionShortcuts, state.sessionWindowsKeys || state.sessionCommandV, let machine = state.frontSessionMachine() {
             let now = state.sessionOS(of: machine)
-            let suffix = now.known ? "" : " (assumed)"
-            let win = choice("\(machine) is Windows\(now.os == .windows ? suffix : "")", symbol: "pc", on: now.os == .windows, #selector(sessionIsWindows))
-            let mac = choice("\(machine) is a Mac\(now.os == .mac ? suffix : "")", symbol: "desktopcomputer", on: now.os == .mac, #selector(sessionIsMac))
+            if now == nil {
+                let unknown = NSMenuItem(title: "\(machine): not known yet, keys go there unchanged", action: nil, keyEquivalent: "")
+                unknown.isEnabled = false
+                menu.addItem(unknown)
+            }
+            let win = choice("\(machine) is Windows", symbol: "pc", on: now == .windows, #selector(sessionIsWindows))
+            let mac = choice("\(machine) is a Mac", symbol: "desktopcomputer", on: now == .mac, #selector(sessionIsMac))
             win.representedObject = machine
             mac.representedObject = machine
             menu.addItem(win)

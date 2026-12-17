@@ -519,11 +519,8 @@ final class AppState: ObservableObject {
         SessionWindows.all().lazy.compactMap { PickMemory.machine(fromTitle: $0.title) }.first
     }
 
-    /// What a machine runs, and whether that is known (read off its screen or set by the tech) or only assumed.
-    func sessionOS(of machine: String) -> (os: RemoteOS, known: Bool) {
-        let entry = SessionOSBook.shared.entry(machine: machine)
-        return (entry?.os ?? .windows, entry != nil)
-    }
+    /// What a machine runs, when known (read off its screen or set by the tech).
+    func sessionOS(of machine: String) -> RemoteOS? { SessionOSBook.shared.entry(machine: machine)?.os }
 
     func setSessionOS(_ os: RemoteOS, machine: String) {
         SessionOSBook.shared.set(os, machine: machine, byTech: true)

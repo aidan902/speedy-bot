@@ -662,6 +662,9 @@ if CommandLine.arguments.contains("--selftest") {
     expect("a Windows console's menus are not a Mac", os([("File Action View Help", 0.03)]), "nil")
     expect("an Office ribbon is not a Mac", os([("File Home Insert Draw Design Layout View Help", 0.03)]), "nil")
     expect("a taskbar beats Mac-looking text", os([("Finder File Edit View Go Window Help", 0.01), ("12/17/2026", 0.97)]), "windows")
+    expect("a Mac with Chrome in front", os([("Chrome File Edit View History Bookmarks Profiles Tab Window Help", 0.02), ("Thu Dec 17 1:11 PM", 0.02)]), "mac")
+    expect("a Mac clock, day first", os([("Thu 17 Dec 13:11", 0.02)]), "mac")
+    expect("a date low on the screen is no Mac clock", os([("Thu Dec 17 1:11 PM", 0.5)]), "nil")
     expect("⌘Tab switcher: Esc cancels", win(53, cmdBit, switching: true), "Alt+Esc")
     expect("⌘Tab switcher: ⇧Tab goes back", win(kVK_Tab, cmdBit | shiftBit, switching: true), "Alt+Shift+Tab")
     expect("⌘Esc outside the switcher", win(53, cmdBit), "Ctrl+Esc")
@@ -930,7 +933,8 @@ if CommandLine.arguments.contains("--check-1password") {
             let hosts = OnePassword.pageHosts(in: lines)
             let windows = hosts.isEmpty ? WindowsPrompt.read(lines).map { "Windows: \($0.note)" } ?? "no site or Windows sign-in read" : hosts.joined(separator: ", ")
             let remembered = PickMemory.machine(fromTitle: w.title).flatMap(PickMemory.recall(machine:)).map { "; remembered: \($0.note)" } ?? ""
-            found.all.append("session \"\(w.title)\": \(windows)\(remembered) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+            let reads = RemoteOS.classify(lines).map { "reads as \($0.name)" } ?? "OS not recognised"
+            found.all.append("session \"\(w.title)\": \(windows); \(reads)\(remembered) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
         }
         for (pid, name) in browsers {
             let started = Date()

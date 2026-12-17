@@ -82,7 +82,8 @@ public final class KeyEventTap: @unchecked Sendable {
     public struct Translation: Sendable {
         /// Is the pointer over a session window right now, and is its machine Windows? Asked on the taps' thread, at
         /// a press of ⌘ or ⌥ (Windows) or of ⌘V; it must answer quickly.
-        public var locate: @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool)
+        /// `windows` / `mac`: the machine is known to be that (neither: not known yet, and nothing is changed).
+        public var locate: @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool, mac: Bool)
         /// The Mac key codes of Q, V, Z, Y and S on the layout in use.
         public var letters: WindowsKeyMap.Letters
         /// ⌘V over a session types this Mac's clipboard there.
@@ -95,7 +96,7 @@ public final class KeyEventTap: @unchecked Sendable {
         /// pressed in a Windows hold, they stay with this Mac, and so does the rest of that hold.
         public var local: Set<LocalShortcut> = []
 
-        public init(locate: @escaping @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool), letters: WindowsKeyMap.Letters,
+        public init(locate: @escaping @Sendable (_ client: pid_t) -> (onSession: Bool, windows: Bool, mac: Bool), letters: WindowsKeyMap.Letters,
                     commandV: Bool, windowsKeys: Bool, typeClipboard: @escaping @Sendable () -> Void) {
             self.locate = locate; self.letters = letters; self.commandV = commandV; self.windowsKeys = windowsKeys
             self.typeClipboard = typeClipboard
@@ -671,8 +672,9 @@ public final class KeyEventTap: @unchecked Sendable {
             lock.unlock()
             return taken
         }
-        // ⌘V over a session to a Mac types this Mac's clipboard there. (Over Windows it is part of a hold; with that
-        // off, ⌘ reaches Windows as the Windows key and a ⌘V taken here would leave it pressed alone: Start opens.)
+        // ⌘V over a session known to be a Mac types this Mac's clipboard there. (Over Windows it is part of a hold; with
+        // that off, or the machine not known yet, ⌘ reaches the remote as it always did and ⌘V is left alone: taken
+        // here on Windows, it would leave the Windows key pressed alone and Start would open.)
         if kind == .keyUp, typedV.remove(keyCode) != nil { setKeys(); lock.unlock(); return true }
         if kind == .keyDown, isRepeat, typedV.contains(keyCode) { lock.unlock(); return true }
         if let translation, translation.commandV, kind == .keyDown, !isRepeat, !late, keyCode == translation.letters.v,
@@ -681,7 +683,7 @@ public final class KeyEventTap: @unchecked Sendable {
             let answer = translation.locate(client)
             lock.lock()
             guard !stopped else { lock.unlock(); return false }
-            if answer.onSession, !answer.windows, Self.now - arrived <= Self.patience {
+            if answer.onSession, answer.mac, Self.now - arrived <= Self.patience {
                 typedV.insert(keyCode)
                 translation.typeClipboard()
                 trace?(keyCode, true, .swallow)
