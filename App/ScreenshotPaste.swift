@@ -1493,10 +1493,13 @@ final class ScreenshotPasteController {
             var browserBox: Composer?   // a chat website's message box, which gets the keyboard before the paste
             if thenSend {
                 let composer = Composer(pid: app.processIdentifier, windowID: windowID)
-                if PasteTarget.isBrowser(app) { browserBox = composer }
+                let inBrowser = PasteTarget.isBrowser(app)
+                if inBrowser { browserBox = composer }
                 let lookStarted = Date()
                 var before = await Task.detached { () -> ComposerState in
-                    let deadline = Date().addingTimeInterval(blindTarget ? 0 : 3)   // paste and Return: one look is enough
+                    // Claude's box is often unreadable only for the first look: a second more and a half-written
+                    // message in it is seen, and not sent. (A browser's page has been waited for already.)
+                    let deadline = Date().addingTimeInterval(!blindTarget ? 3 : inBrowser ? 0 : 1)
                     var s = composer.read()
                     while s.text == nil, Date() < deadline {
                         try? await Task.sleep(for: .milliseconds(250))
@@ -1548,7 +1551,7 @@ final class ScreenshotPasteController {
                 } else {
                     sendPlan = composer
                 }
-                SpeedyShared.log.notice("auto-send: before the paste: \(blindReturn ? "paste and Return (\(name))" : sendPlan != nil ? (ours != nil ? "joining the pending send" : "box clear") : notSentWhy, privacy: .public), streaming=\(before.streaming), pictures=\(before.images), extras=\(before.extras), composer=[\(before.buttons.joined(separator: ", "), privacy: .public)]")
+                SpeedyShared.log.notice("auto-send: before the paste: \(blindReturn ? "paste and Return (\(name))" : sendPlan != nil ? (ours != nil ? "joining the pending send" : "box clear") : notSentWhy, privacy: .public), box \(before.text == nil ? "unreadable" : "read"), streaming=\(before.streaming), pictures=\(before.images), extras=\(before.extras), composer=[\(before.buttons.joined(separator: ", "), privacy: .public)]")
                 // A slow look (the tree was still waking) or the wait for our own screenshot: the tech must still be
                 // where the screenshot was taken, and (unless a key was just pressed for this) not have started
                 // anything since the quiet moment above.

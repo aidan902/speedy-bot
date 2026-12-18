@@ -28,16 +28,34 @@ enum WindowsPrompt: Equatable, Sendable {
 
     private static let weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
+    /// The Windows desktop is up, so the PC is already logged in: its taskbar (the clock's time or date in the bottom
+    /// corner, the search box) or the Recycle Bin shows. The sign-in and lock screens never show those.
+    static func desktopShowing(_ lines: [SessionProbe.Line]) -> Bool {
+        lines.contains { line in
+            let words = squash(line.text)
+            if words == "recyclebin" || words == "typeheretosearch" { return true }
+            guard line.top > 0.9 else { return false }
+            let text = line.text.trimmingCharacters(in: .whitespaces)
+            return words == "search"
+                || text.range(of: #"^\d{1,2}:\d{2}\s*[AaPp]\.?[Mm]\.?(\s+\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})?$"#, options: .regularExpression) != nil
+                || text.range(of: #"^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$"#, options: .regularExpression) != nil
+        }
+    }
+
     static func read(_ lines: [SessionProbe.Line]) -> WindowsPrompt? {
         let squashed = lines.map { squash($0.text) }
         func box(_ word: String) -> Bool { squashed.contains(word) }
         func says(_ words: String) -> Bool { squashed.contains { $0.contains(words) } }
         let userBox = box("username")
         let passwordBox = box("password")
-        if says("ctrlaltdelete") || says("ctrlaltdel") { return .ctrlAltDel }
         if (says("useraccountcontrol") || says("doyouwanttoallowthisapp") || says("enteranadminusername")), passwordBox {
             return .adminPrompt(userBox: userBox)
         }
+        // On a PC that is already logged in, "Password" with "Sign in to…" or "Reset password" is a web page or a
+        // program's own window: it gets the password alone. Enter there would submit it before the tech is ready.
+        // Only Windows' own words still count (a sign-in screen inside a remote desktop window on that PC).
+        if desktopShowing(lines), !box("otheruser"), !says("howdoisignintoanotherdomain") { return nil }
+        if says("ctrlaltdelete") || says("ctrlaltdel") { return .ctrlAltDel }
         let signInWords = says("signinoptions") || box("otheruser") || says("signinto") || says("iforgotmypassword")
             || says("iforgotmypin") || says("howdoisignintoanotherdomain") || says("resetpassword")
         if box("pin"), !passwordBox, signInWords { return .pin }

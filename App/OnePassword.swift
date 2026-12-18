@@ -29,10 +29,18 @@ enum OnePassword {
 
         var message: String {
             switch self {
-            case .notInstalled: return "The 1Password command-line tool is not installed (brew install --cask 1password-cli)"
-            case .integrationOff: return "Speedy Bot could not reach the 1Password app. Open 1Password and check Settings > Developer > Integrate with 1Password CLI"
+            case .notInstalled: return "1Password's command-line tool is not installed on this Mac"
+            case .integrationOff: return "Speedy Bot could not reach the 1Password app. Open and unlock 1Password, then check Settings > Developer > Integrate with 1Password CLI"
             case .cancelled: return "1Password was not unlocked"
             case .failed(let why): return "1Password: \(why)"
+            }
+        }
+
+        /// Something on this Mac still has to be set up (Set Up 1Password walks through it).
+        var needsSetup: Bool {
+            switch self {
+            case .notInstalled, .integrationOff: return true
+            case .cancelled, .failed: return false
             }
         }
     }
@@ -51,9 +59,36 @@ enum OnePassword {
         ["/opt/homebrew/bin/op", "/usr/local/bin/op"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// 1Password has listed its logins for Speedy Bot on this Mac, and nothing about the setup has failed since.
+    static var hasWorked: Bool { cliPath != nil && SpeedyShared.bool(SpeedyShared.onePasswordWorkedKey, default: false) }
+
+    /// Does `op` reach the 1Password app (Integrate with 1Password CLI is on)? Asks the tech for nothing.
+    static func reachesApp() async -> Bool {
+        guard let path = cliPath else { return false }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let r = execute(path, ["whoami"], disclaim: true)
+                continuation.resume(returning: r.map { answered(status: $0.status, error: String(decoding: $0.err, as: UTF8.self)) } ?? false)
+            }
+        }
+    }
+
+    /// What `op whoami` says when it reaches the app: an account, or that none has been approved yet ("account is not
+    /// signed in"). With the integration off it finds no account at all.
+    static func answered(status: Int32, error: String) -> Bool {
+        status == 0 || error.lowercased().contains("not signed in")
+    }
+
     /// Logins, passwords, servers and databases across every vault the account can see.
     static func list() async throws -> [Item] {
-        let out = try await run(["item", "list", "--categories", "Login,Password,Server,Database", "--format", "json"])
+        let out: Data
+        do {
+            out = try await run(["item", "list", "--categories", "Login,Password,Server,Database", "--format", "json"])
+            SpeedyShared.defaults.set(true, forKey: SpeedyShared.onePasswordWorkedKey)
+        } catch let failure as Failure {
+            if failure.needsSetup { SpeedyShared.defaults.set(false, forKey: SpeedyShared.onePasswordWorkedKey) }
+            throw failure
+        }
         guard let rows = try? JSONSerialization.jsonObject(with: out) as? [[String: Any]] else { throw Failure.failed("unexpected answer") }
         return rows.compactMap { row in
             guard let id = row["id"] as? String else { return nil }
@@ -194,7 +229,7 @@ enum OnePassword {
             let name = disclaim ? "op on its own (used)" : "op as Speedy Bot (old)"
             guard let r = execute(path, ["whoami"], disclaim: disclaim) else { return "\(name): could not start" }
             let err = String(decoding: r.err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let reached = r.status == 0 || err.lowercased().contains("not signed in")
+            let reached = answered(status: r.status, error: err)
             return "\(name): \(reached ? "REACHES the 1Password app" : "CANNOT reach the 1Password app") (status \(r.status)) \(err.prefix(160))"
         }
     }
@@ -414,6 +449,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         @Published var query = ""
         @Published var selection: OnePassword.Item.ID?
         @Published var status: String? = "Waiting for 1Password…"
+        /// The status is about something still to set up on this Mac: the panel offers the steps.
+        @Published var needsSetup = false
         /// Which site the list was matched to (or that nothing in 1Password is saved for the site read).
         @Published var note: String?
         /// What one press does on the Windows screen showing in the session (sign-in, admin prompt, lock screen).
@@ -455,6 +492,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     private var panel: NSPanel? {
         didSet { if (panel == nil) != (oldValue == nil) { onOpenChange?(panel != nil) } }
     }
+    /// Opens the step-by-step 1Password setup.
+    var onSetUp: (() -> Void)?
     /// Told whenever the search opens or closes (true: it is up now).
     var onOpenChange: ((Bool) -> Void)?
     private var model: Model?
@@ -494,7 +533,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     func present(_ model: Model, over: NSRect?) {
         self.model = model
         let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind) },
-                                      takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() })
+                                      takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() },
+                                      setUp: { [weak self] in self?.close(); self?.onSetUp?() })
         // A key press from the keypad is not a click in Speedy Bot, so macOS will not bring Speedy Bot to the front
         // for it. The search box is therefore a panel that takes the keyboard without Speedy Bot coming to the front,
         // and stays up while another app is in front (a plain panel hides itself then: the box opened unseen).
@@ -597,6 +637,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 SpeedyShared.log.notice("1Password: list failed: \(failure.kind, privacy: .public)")
                 guard self.model === model else { return }
                 model.status = failure.message
+                model.needsSetup = failure.needsSetup
                 self.takeKeyboardBack()
             } catch {
                 SpeedyShared.log.notice("1Password: list failed")
@@ -764,6 +805,7 @@ private struct PasswordPickerView: View {
     let pick: (OnePassword.Item, PickKind) -> Void
     let takeKeyboard: () -> Void
     var close: () -> Void = {}
+    var setUp: () -> Void = {}
     @FocusState private var searchFocused: Bool
     @State private var hovered: OnePassword.Item.ID?
 
@@ -821,6 +863,9 @@ private struct PasswordPickerView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "key.fill").font(.system(size: 28)).foregroundStyle(.secondary)
                     Text(status).font(.system(size: 16)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if model.needsSetup {
+                        Button("Set Up 1Password…", action: setUp).controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 4)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.shown.isEmpty {

@@ -37,6 +37,10 @@ enum SpeedyShared {
     static let multiCaptureKey = "multiCapture"
     /// The first-run setup window has been dismissed.
     static let setupDoneKey = "setupDone"
+    /// 1Password has listed its logins for Speedy Bot on this Mac (false again when it can no longer be reached).
+    static let onePasswordWorkedKey = "onePasswordWorked"
+    /// The 1Password setup steps have opened by themselves once (the Password key on a Mac without its tool).
+    static let onePasswordSetupShownKey = "onePasswordSetupShown"
     /// The Multi Ping page: the last remote address, network size, targets, command and options.
     static let mpRemoteIPKey = "mpRemoteIP"
     static let mpPrefixKey = "mpPrefix"

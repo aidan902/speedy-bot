@@ -29,6 +29,10 @@ public struct TypingOptions: Sendable {
     public var unicodeFallback = false
     /// Replace typographic characters by their ASCII cousins before mapping.
     public var asciiFold = true
+    /// A line break is typed as Shift+Enter: a new line in a chat, an email or a web form, where Enter alone would send
+    /// what has been typed so far. (A Windows command prompt takes it as Enter.) Off for command lines and sign-ins,
+    /// whose Enter is meant.
+    public var softLineBreaks = false
     /// Default pace is ~33 characters a second. No ScreenConnect-specific figure exists; this is the conservative
     /// remote-desktop auto-type pace. `fast` is ~50/s for sessions that keep up.
     public var keyHoldMicros: UInt32 = 10_000
@@ -69,7 +73,9 @@ public enum TextTyper {
             keys.append(PlannedKey(kind: .key, keyCode: ks.keyCode, flags: ks.flags, unicodeFallback: nil))
         }
         for ch in s {
-            if let ks = keyMap.map[ch], options.allowOptionLayer || !ks.option {
+            if ch == "\n", options.softLineBreaks, let enter = keyMap.map[ch] {
+                emit(KeyStroke(keyCode: enter.keyCode, shift: true, option: false))
+            } else if let ks = keyMap.map[ch], options.allowOptionLayer || !ks.option {
                 emit(ks)
             } else if let dk = keyMap.deadKeys[ch], options.allowOptionLayer || !dk.option {
                 emit(dk)                                                                   // dead key ...

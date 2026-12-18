@@ -185,6 +185,8 @@ final class AppState: ObservableObject {
 
     var showWindow: (() -> Void)?
     var showSetup: (() -> Void)?
+    /// Opens the step-by-step 1Password setup.
+    var showOnePasswordSetup: (() -> Void)?
 
     private lazy var screenshot = ScreenshotPasteController(state: self)
     private lazy var typer = RemoteTypingController(state: self)

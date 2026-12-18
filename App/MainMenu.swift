@@ -11,6 +11,8 @@ enum MainMenu {
         let update = appMenu.addItem(withTitle: "Check for Updates…", action: #selector(AppDelegate.checkForUpdates(_:)), keyEquivalent: "")
         update.target = target
         let setup = appMenu.addItem(withTitle: "Set Up Permissions…", action: #selector(AppDelegate.setUpPermissions(_:)), keyEquivalent: "")
+        let onePassword = appMenu.addItem(withTitle: "Set Up 1Password…", action: #selector(AppDelegate.setUpOnePassword(_:)), keyEquivalent: "")
+        onePassword.target = target
         setup.target = target
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Speedy Bot", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

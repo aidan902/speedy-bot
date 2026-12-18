@@ -13,6 +13,7 @@ final class SetupStatus: ObservableObject {
     @Published private(set) var clipboard = true
     /// Screen Recording was asked for during this run: macOS only reports it granted after the app reopens.
     @Published private(set) var screenRecordingAsked = false
+    @Published private(set) var onePassword = false
 
     private var timer: Timer?
 
@@ -34,6 +35,7 @@ final class SetupStatus: ObservableObject {
         accessibility = Permissions.accessibilityTrusted
         screenRecording = CGPreflightScreenCaptureAccess()
         clipboard = ClipboardSwap.canReadSilently
+        onePassword = OnePassword.hasWorked
         if probeFolders {
             screenshotFolder = Self.canList(ScreencapturePrefs.screenshotFolder)
             documents = Self.canList(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
@@ -132,7 +134,7 @@ struct SetupView: View {
                     Spacer()
                     Button("Allow All") { status.askEverything() }
                 }
-                Text("macOS asks for each of these once. Blue means it's done.")
+                Text("macOS asks for each of these once. A tick means it's done.")
                     .font(.caption).foregroundStyle(.secondary)
 
                 PermissionRow(granted: status.accessibility, title: "Accessibility",
@@ -159,6 +161,13 @@ struct SetupView: View {
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor)))
 
+            PermissionRow(granted: status.onePassword, title: "1Password (optional)",
+                          detail: status.onePassword
+                            ? "Connected. \(state.passwordShortcutLabel) in a session opens your logins."
+                            : "To type your logins into sessions. Four short steps, with a button for each.",
+                          buttonTitle: status.onePassword ? nil : "Set Up…") { state.showOnePasswordSetup?() }
+                .padding(.horizontal, 12)
+
             HStack {
                 Text("You can come back to this from the menu bar icon: Set Up Permissions…")
                     .font(.caption).foregroundStyle(.tertiary)
@@ -174,18 +183,26 @@ struct SetupView: View {
     }
 }
 
-private struct PermissionRow: View {
+/// One thing to set up: a tick when it is done, what it is for, and a button that takes the tech to it.
+struct PermissionRow: View {
     let granted: Bool
     let title: String
     let detail: String
     let buttonTitle: String?
+    /// Steps done in order show their number until they are ticked.
+    var number: Int? = nil
+    /// The step to do now: its number and button stand out.
+    var current = false
     let action: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             ZStack {
                 Circle().fill(granted ? Color.controlOn : Color.primary.opacity(0.04))
-                if !granted { Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1.5) }
+                if !granted { Circle().strokeBorder(current ? Color.accentColor : Color.secondary.opacity(0.6), lineWidth: 1.5) }
+                if !granted, let number {
+                    Text("\(number)").font(.system(size: 12, weight: .semibold)).foregroundStyle(current ? Color.accentColor : Color.secondary)
+                }
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.white).opacity(granted ? 1 : 0)
             }
             .frame(width: 22, height: 22).padding(.top, 1)
@@ -194,7 +211,13 @@ private struct PermissionRow: View {
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            if let buttonTitle { Button(buttonTitle, action: action).controlSize(.small) }
+            if let buttonTitle {
+                if current, !granted {
+                    Button(buttonTitle, action: action).controlSize(.small).buttonStyle(.borderedProminent)
+                } else {
+                    Button(buttonTitle, action: action).controlSize(.small)
+                }
+            }
         }
     }
 }

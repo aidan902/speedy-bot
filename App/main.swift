@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
     private var window: MainWindowController?
     private var setup: SetupWindowController?
+    private var onePasswordSetup: OnePasswordSetupWindowController?
     private var observers: [DarwinObserver] = []
     private var isSecondCopy = false
     /// speedybot:// links that arrived before the app had finished starting (a link that launched it).
@@ -89,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
         state.showWindow = { [weak window] in window?.show() }
         state.showSetup = { [weak self] in self?.showSetup(askImmediately: false) }
+        state.showOnePasswordSetup = { [weak self] in self?.setUpOnePassword(nil) }
         statusItem = StatusItemController(state: state)
         observers = [
             DarwinObserver(name: SpeedyShared.changedNotification) { [weak self] in self?.state.reloadFromStore() },
@@ -140,6 +142,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func setUpPermissions(_ sender: Any?) { showSetup(askImmediately: false) }
+
+    @objc func setUpOnePassword(_ sender: Any?) {
+        let controller = onePasswordSetup ?? OnePasswordSetupWindowController(state: state)
+        onePasswordSetup = controller
+        controller.show()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         window?.show()
@@ -607,6 +615,34 @@ if CommandLine.arguments.contains("--selftest") {
     expect("uac", windows(["User Account Control", "Do you want to allow this app to make changes to your device?", "User name", "Password", "Yes", "No"]), "adminPrompt(userBox: true)")
     expect("pin", windows(["PIN", "I forgot my PIN", "Sign-in options"]), "pin")
     expect("web login is not Windows", windows(["Sign In", "Email Address", "Password", "Continue"]), "nil")
+    // A PC that is already logged in: no Enter by itself on a page or a program's window that only sounds like a sign-in.
+    func desktop(_ texts: [String], _ corner: [String]) -> String {
+        let lines = texts.enumerated().map { line($0.element, Double($0.offset) / 10) } + corner.map { line($0, 0.97) }
+        return WindowsPrompt.read(lines).map { String(describing: $0) } ?? "nil"
+    }
+    let page = ["Sign in to your account", "User name", "Password", "Reset password"]
+    expect("page on a logged-in PC", [desktop(page, ["3:40 PM", "12/17/2026"]), desktop(page, ["Search"]), desktop(page, ["3:40 PM 12/17/2026"]), desktop(page + ["Recycle Bin"], [])].joined(separator: " "), "nil nil nil nil")
+    expect("no lock screen over a desktop", desktop(["3:40", "Wednesday, November 25"], ["3:40 PM"]), "nil")
+    expect("admin prompt over a desktop", desktop(["User Account Control", "User name", "Password", "Yes"], ["3:40 PM", "12/17/2026"]), "adminPrompt(userBox: true)")
+    expect("sign-in inside a remote desktop window", desktop(["Other user", "User name", "Password", "Sign in to: CORP"], ["3:40 PM", "12/17/2026"]), "signIn(userBox: true)")
+    // Line breaks in typed text: Shift+Enter, so a message is not sent at its first one; a sign-in keeps its Enter.
+    if let keyMap = LayoutKeyMap.current() {
+        var soft = TypingOptions()
+        soft.softLineBreaks = true
+        let enter = CGKeyCode(kVK_Return)
+        func enters(_ o: TypingOptions) -> String {
+            TextTyper.plan("a\nB\n\nc", keyMap: keyMap, options: o).keys.filter { $0.kind == .key && $0.keyCode == enter }
+                .map { $0.flags.contains(.maskShift) ? "shift" : "plain" }.joined(separator: " ")
+        }
+        expect("line breaks in typed text", enters(soft), "shift shift shift")
+        expect("line breaks in a sign-in or command", enters(TypingOptions()), "plain plain plain")
+        let held = TextTyper.plan("a\nb", keyMap: keyMap, options: soft).keys.map(\.kind)
+        expect("Shift goes down and up around the Enter", held.map { $0 == .shiftDown ? "down" : $0 == .shiftUp ? "up" : "key" }.joined(separator: " "), "key down key up key")
+    }
+    expect("the tool reaches 1Password", [OnePassword.answered(status: 0, error: ""), OnePassword.answered(status: 1, error: "[ERROR] account is not signed in"),
+                                          OnePassword.answered(status: 1, error: "[ERROR] no account found for filter")].map { $0 ? "y" : "n" }.joined(), "yyn")
+    expect("setup line", [OnePasswordSetup.summary(app: false, tool: false, worked: true), OnePasswordSetup.summary(app: true, tool: false, worked: true),
+                          OnePasswordSetup.summary(app: true, tool: true, worked: true)].map { $0.hasPrefix("Not set up") ? "no" : "yes" }.joined(separator: " "), "no no yes")
     expect("local account", [WindowsPrompt.localAccount("LocalAdmin"), WindowsPrompt.localAccount("CORP\\jsmith"), WindowsPrompt.localAccount("a@b.com")].joined(separator: " "), ".\\LocalAdmin CORP\\jsmith a@b.com")
     expect("sign straight in", String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "LocalAdmin", password: "pw")), String(describing: WindowsPrompt.Typing.text(".\\LocalAdmin\tpw\n")))
     expect("no user name, no typing", String(String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "", password: "pw")).hasPrefix("refuse")), "true")
@@ -1220,6 +1256,30 @@ if CommandLine.arguments.contains("--restore-screenshot-settings") {
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), CommandLine.arguments.count > i + 1 {
     diagnosticRun()
     let host = NSHostingView(rootView: SetupView(state: AppState(), status: SetupStatus(), onDone: {}).background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    var ok = false
+    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+        host.cacheDisplay(in: host.bounds, to: rep)
+        ok = (try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))) != nil
+    }
+    exit(ok ? 0 : 1)
+}
+
+// `--snapshot-1password <file.png> [new|setting|failed|ready]`: the same for the 1Password setup steps, with made-up answers.
+if let i = CommandLine.arguments.firstIndex(of: "--snapshot-1password"), CommandLine.arguments.count > i + 1 {
+    diagnosticRun()
+    let stage = CommandLine.arguments.count > i + 2 ? CommandLine.arguments[i + 2] : "new"
+    let setup: OnePasswordSetup
+    switch stage {
+    case "setting": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .off, test: .idle)
+    case "failed": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .off, test: .failed(OnePassword.Failure.integrationOff("").message))
+    case "ready": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .on, test: .connected(128))
+    default: setup = OnePasswordSetup(appInstalled: true, toolInstalled: false, link: .unknown, test: .idle)
+    }
+    let host = NSHostingView(rootView: OnePasswordSetupView(setup: setup, shortcut: { HotKeySpec.defaultPasswordLabel }, homebrew: true, onDone: {})
+        .background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
     host.layoutSubtreeIfNeeded()

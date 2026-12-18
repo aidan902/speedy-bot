@@ -244,7 +244,7 @@ struct MainView: View {
 
     @ViewBuilder private var typingOptions: some View {
         RowDivider()
-        OptionRow(title: "Shortcut") {
+        OptionRow(title: "Shortcut", caption: "New lines are typed as Shift+Enter, so a message is not sent halfway through.") {
             ShortcutRecorder(label: state.typingShortcutLabel,
                              resetLabel: state.typingShortcut == nil ? nil : HotKeySpec.defaultLabel) { state.setTypingShortcut($0) }
         }
@@ -257,6 +257,10 @@ struct MainView: View {
     @ViewBuilder private var passwordOptions: some View {
         CardTitle(symbol: "key.fill", colour: .blue, title: "1Password passwords",
                   detail: "\(state.passwordShortcutLabel) in a session (or the keypad's Password key) opens your logins beside the session, the likeliest first. Click one to type it.")
+        RowDivider()
+        OptionRow(title: "Setup", caption: OnePasswordSetup.summary(app: OnePasswordSetup.appURL != nil, tool: OnePassword.cliPath != nil, worked: OnePassword.hasWorked)) {
+            Button(OnePassword.hasWorked ? "Check…" : "Set Up…") { state.showOnePasswordSetup?() }
+        }
         RowDivider()
         OptionRow(title: "Shortcut", caption: "⌘ or ⌥ need ⇧ or ⌃ with them, or Windows opens a menu.") {
             ShortcutRecorder(label: state.passwordShortcutLabel,

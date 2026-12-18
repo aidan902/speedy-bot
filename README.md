@@ -52,9 +52,24 @@ Needs macOS 13 or later. Runs on Intel and Apple silicon.
 
 ## First run
 
-The first time it opens, Speedy Bot asks which chat app you use and puts up every permission it will need, one after another: **Accessibility** (to press ⌘V and type for you), **Screen Recording** (for the one-press window capture), and your **screenshot folder** and **Documents** folder. Blue means done. Accessibility ends in System Settings, where you switch Speedy Bot on; on a standard account macOS asks for an admin password.
+The first time it opens, Speedy Bot asks which chat app you use and puts up every permission it will need, one after another: **Accessibility** (to press ⌘V and type for you), **Screen Recording** (for the one-press window capture), and your **screenshot folder** and **Documents** folder. A tick means done. Accessibility ends in System Settings, where you switch Speedy Bot on; on a standard account macOS asks for an admin password.
 
 You can come back to that window any time from the menu bar icon > Set Up Permissions…
+
+## Setting up 1Password (optional)
+
+To type logins from 1Password into sessions, once per Mac: menu bar icon > **Set Up 1Password…**. It shows four steps, each with a button that takes you to the right place, and ticks them as they are done.
+
+1. **Install 1Password for Mac** ([download](https://1password.com/downloads/mac)), open it and sign in.
+2. **Install 1Password's command-line tool.** On [1Password's download page](https://app-updates.agilebits.com/product_history/CLI2), click the first file ending in `.pkg` that is not a beta, open it and click through to Install. With Homebrew: `brew install --cask 1password-cli`.
+3. **Let the tool talk to 1Password.** In 1Password: Settings > Developer, tick **Integrate with 1Password CLI**. For one-touch approval, also turn on Touch ID under Settings > Security.
+4. **Press Test** and approve it when 1Password asks. It should say how many logins it found.
+
+Then click into a ScreenConnect session and press ⌃Space.
+
+If the test does not connect: 1Password has to be open and unlocked; if macOS asks to let `op` or Speedy Bot use data from 1Password, click Allow (refused before? System Settings > Privacy & Security > Files & Folders); in 1Password, keep Settings > General > **Keep 1Password in the menu bar** on; then quit 1Password completely, open it again and test once more.
+
+Your logins stay in 1Password on your Mac. Speedy Bot reads them only to type them, and sends them nowhere else.
 
 ## Turning things on and off
 
@@ -84,6 +99,7 @@ Tick **Also do my normal screenshot action** to change none of that. Screenshots
 - Apple's own screenshot shortcuts only, not third-party screenshot tools.
 - Typing covers the characters on this Mac's current keyboard layout. If the clipboard has a character the layout cannot type, nothing is typed and Speedy Bot says which character.
 - Text longer than 500 characters needs Cmd+Shift+V twice.
+- Line breaks inside the text are typed as Shift+Enter: a new line in chats, emails, web forms and PowerShell, where Enter would send or run what is there so far. A Windows command prompt still runs each line. In Excel, Shift+Enter moves up a row, so paste lists there another way.
 - Inside a Windows remote, ordinary paste is Control+V. Cmd+V there is the Windows key.
 - Typing stops if you press Esc, hold Cmd/Control/Option, switch away from the session, or the ScreenConnect chat window takes focus.
 - Multi Ping needs the remote desktop to be unlocked, with nothing waiting for input: whatever it types goes wherever the remote's keyboard focus is. It opens windows at a fixed pace; tick "Slow remote" for a machine that takes its time.

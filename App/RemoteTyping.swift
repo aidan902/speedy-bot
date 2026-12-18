@@ -362,6 +362,9 @@ final class RemoteTypingController {
         }
         var options = state.fastTyping ? TypingOptions.fast : TypingOptions()
         if secret { options.asciiFold = false }
+        // Copied text with several lines goes in whole: Enter at the first line break would send a message or submit a
+        // form halfway through. A sign-in's own Enter (after the password) is a real one.
+        options.softLineBreaks = !secret
         let plan = TextTyper.plan(text, keyMap: keyMap, options: options)
         guard plan.skipped.isEmpty else {
             var seen = Set<Character>()
@@ -380,6 +383,7 @@ final class RemoteTypingController {
         let picker = PasswordPicker()
         // The search holds the keyboard while the session stays in front: ⌘Space and ⌘Tab are left alone meanwhile.
         picker.onOpenChange = { [weak self] open in self?.state.passwordSearchChanged(open: open) }
+        picker.onSetUp = { [weak self] in self?.state.showOnePasswordSetup?() }
         return picker
     }()
     /// A pick is being fetched and the session brought back: Esc (or switching Speedy Bot off) still stops it.
@@ -432,7 +436,16 @@ final class RemoteTypingController {
             return
         }
         guard let front = NSWorkspace.shared.frontmostApplication else { return }
-        guard OnePassword.cliPath != nil else { Toast.show(OnePassword.Failure.notInstalled.message, seconds: 4); return }
+        guard OnePassword.cliPath != nil else {
+            // The steps open by themselves the first time only: someone without 1Password may press ⌃Space for the remote.
+            if SpeedyShared.bool(SpeedyShared.onePasswordSetupShownKey, default: false) {
+                Toast.show("1Password is not set up on this Mac. Speedy Bot's menu bar icon > Set Up 1Password…", seconds: 4)
+            } else {
+                SpeedyShared.defaults.set(true, forKey: SpeedyShared.onePasswordSetupShownKey)
+                state.showOnePasswordSetup?()
+            }
+            return
+        }
         if FrontmostAppGate.isScreenConnect(front) {
             guard enabled else { Toast.show("Typing into ScreenConnect is switched off in Speedy Bot", seconds: 2.5); return }
             passwordForSession(front)
