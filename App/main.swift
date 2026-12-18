@@ -615,6 +615,9 @@ if CommandLine.arguments.contains("--selftest") {
     expect("move a button left", PanelSlot.moved(.username, by: -1, in: PanelSlot.defaultOrder).map(\.rawValue).joined(separator: " "), "password username info both")
     expect("cannot move past the end", PanelSlot.moved(.both, by: 1, in: PanelSlot.defaultOrder).map(\.rawValue).joined(separator: " "), "password info username both")
     expect("a stored layout missing some is completed", PanelSlot.complete([.both, .both]).map(\.rawValue).joined(separator: " "), "both password info username")
+    // Return presses the row's first button, wherever the tech moved the buttons; the login's details are no button.
+    expect("Return is the first button", [PanelSlot.defaultOrder, [.username, .password, .info, .both], [.info, .both, .password, .username], []]
+        .map { PanelSlot.returnKind(in: $0).rawValue }.joined(separator: " "), "passwordOnly userOnly userAndPassword passwordOnly")
     // The box's buttons: what each one types, on a Windows screen and elsewhere.
     func typed(_ kind: PickKind, _ prompt: WindowsPrompt?) -> String {
         switch kind.text(username: "u", password: "p", prompt: prompt) { case .text(let t): return t.debugDescription; case .refuse: return "refused" }

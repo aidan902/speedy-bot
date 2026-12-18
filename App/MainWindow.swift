@@ -273,7 +273,7 @@ struct MainView: View {
                 }
             }
             PriorityRow(title: "", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
-            Text("Click an arrow to move the item to its right one place left. In the panel, right-click a button and choose Move Left or Move Right.")
+            Text("Click an arrow to move the item to its right one place left. In the panel, right-click a button and choose Move Left or Move Right. Return in the panel presses the first button, now \(PanelSlot.returnKind(in: state.passwordSlots).title).")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
