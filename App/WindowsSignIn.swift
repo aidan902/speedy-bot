@@ -100,8 +100,9 @@ enum WindowsPrompt: Equatable, Sendable {
     }
 }
 
-/// How a pick is typed. `auto` (Return, or the Password key again): on a Windows sign-in or admin prompt whatever the
-/// screen asks for, then Enter; elsewhere the password. The others are the box's buttons (⌥Return is userAndPassword).
+/// How a pick is typed. `auto` (a click on the row, 1–5, or the Password key again): on a Windows sign-in or admin
+/// prompt whatever the screen asks for, then Enter; elsewhere the password. The others are the box's buttons: Return
+/// does the first of them in the row (`PanelSlot.returnKind`), ⌥Return is userAndPassword.
 enum PickKind: String, Sendable, CaseIterable {
     case auto, userAndPassword, passwordOnly, userOnly
 
@@ -140,7 +141,7 @@ enum PickKind: String, Sendable, CaseIterable {
             return .text(user() + "\t" + password + enter)
         case .passwordOnly:
             // The keyboard is in Windows' User name box: the password would show there in plain text.
-            if userBox { return .refuse("Windows is showing a User name box, where a password would show in plain text. Use User + Password") }
+            if userBox { return .refuse("Windows is showing a User name box, where a password would show in plain text. Use Username + Password") }
             return .text(password + enter)
         case .userOnly:
             guard !username.isEmpty else { return .refuse("That login has no username") }
@@ -164,6 +165,12 @@ enum PanelSlot: String, CaseIterable, Sendable {
     }
 
     var title: String { kind?.title ?? "Login info" }
+
+    /// What Return does in the panel: the row's first button (Password, unless the tech moved another before it;
+    /// the login's details are not a button and are passed over).
+    static func returnKind(in order: [PanelSlot]) -> PickKind {
+        complete(order).lazy.compactMap(\.kind).first ?? .passwordOnly
+    }
 
     private static let orderKey = "passwordPanelLayout"
     static let defaultOrder: [PanelSlot] = [.password, .info, .username, .both]

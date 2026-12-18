@@ -406,7 +406,8 @@ private final class KeyPanel: NSPanel {
 }
 
 /// The search box over the 1Password vault that the keypad's Password key opens over a ScreenConnect session.
-/// Return types the password into the session; Option-Return types the username, Tab, then the password. Esc closes.
+/// ↑ ↓ move the highlight; Return types the highlighted login with the row's first button (Password unless the tech
+/// moved another there); Option-Return types the username, Tab, then the password. Esc closes.
 @MainActor
 final class PasswordPicker: NSObject, NSWindowDelegate {
     final class Model: ObservableObject {
@@ -542,7 +543,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 if !panel.isKeyWindow { Toast.show("Click the 1Password search box, then type", seconds: 2.5) }
             }
         }
-        // Arrows move the selection and Esc closes, wherever the keyboard is in the panel.
+        // Arrows move the selection, Return types it with the row's first button and Esc closes, wherever the keyboard
+        // is in the panel.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.panel, let model = self.model else { return event }
             switch Int(event.keyCode) {
@@ -565,7 +567,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             case 36, 76:                         // Return, Enter
                 // Repeats of a held Return, and a second press while one is pending, are swallowed here.
                 if event.isARepeat || self.returnPending { return nil }
-                let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
+                let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : PanelSlot.returnKind(in: model.slots)
                 self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { Self.chosen(model) }
                 return nil
             default: return event
@@ -848,7 +850,7 @@ private struct PasswordPickerView: View {
                     }
                 }
             }
-            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ⌥ adds the username.  Esc closes.")
+            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ↑↓ then Return: \(PanelSlot.returnKind(in: model.slots).title).  ⌥ adds the username.  Esc closes.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
@@ -912,14 +914,17 @@ private struct PasswordPickerView: View {
 
     private func action(_ kind: PickKind, _ slot: PanelSlot, _ item: OnePassword.Item, _ onBlue: Bool) -> some View {
         let at = model.slots.firstIndex(of: slot) ?? 0
+        // The first button is what Return presses: on the highlighted row it stands out, as a default button does.
+        let isReturn = model.slots.first(where: { $0.kind != nil }) == slot
         return Button { pick(item, kind) } label: {
-            Text(kind.title).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
+            Text(kind.title).font(.system(size: 13, weight: onBlue && isReturn ? .semibold : .medium)).lineLimit(1).fixedSize()
                 .padding(.horizontal, 10).frame(height: 30)
                 .foregroundStyle(onBlue ? Color.white : Color.primary)
-                .background(RoundedRectangle(cornerRadius: 7).fill(onBlue ? Color.white.opacity(0.22) : Color.primary.opacity(0.09)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(onBlue ? Color.white.opacity(isReturn ? 0.38 : 0.22) : Color.primary.opacity(0.09)))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(onBlue && isReturn ? 0.75 : 0), lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .help(kind.help + "  (right-click to move this button)")
+        .help(kind.help + (isReturn ? "  (Return)" : "") + "  (right-click to move this button)")
         .contextMenu {
             Button("Move Left") { move(slot, by: -1) }.disabled(at == 0)
             Button("Move Right") { move(slot, by: 1) }.disabled(at == model.slots.count - 1)
