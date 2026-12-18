@@ -150,6 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Back from 1Password or the installer to the steps, not to the main window over them.
+        if let steps = onePasswordSetup, steps.isOpen { steps.show(); return false }
         window?.show()
         return true
     }
@@ -623,8 +625,22 @@ if CommandLine.arguments.contains("--selftest") {
     let page = ["Sign in to your account", "User name", "Password", "Reset password"]
     expect("page on a logged-in PC", [desktop(page, ["3:40 PM", "12/17/2026"]), desktop(page, ["Search"]), desktop(page, ["3:40 PM 12/17/2026"]), desktop(page + ["Recycle Bin"], [])].joined(separator: " "), "nil nil nil nil")
     expect("no lock screen over a desktop", desktop(["3:40", "Wednesday, November 25"], ["3:40 PM"]), "nil")
+    expect("PIN and Ctrl+Alt+Delete over a desktop", [desktop(["Windows Security", "PIN", "I forgot my PIN", "OK"], ["3:40 PM"]), desktop(["Press Ctrl+Alt+Delete to unlock."], ["3:40 PM", "12/17/2026"])].joined(separator: " "), "pin ctrlAltDel")
+    expect("another PC inside a Remote Desktop window", [desktop(["SERVER01 - Remote Desktop Connection", "3:40", "Thursday, December 17"], ["3:40 PM"]),
+                                                         desktop(["SERVER01 - Remote Desktop Connection", "Administrator", "Password", "Sign-in options"], ["3:40 PM"])].joined(separator: " "), "lockScreen signIn(userBox: false)")
+    expect("taskbar clocks", [["15:40", "2026-12-17"], ["3:40", "12/17"], ["15:40", "17.12.2026"]].map { desktop(["Thursday, December 17"], $0) }.joined(separator: " "), "nil nil nil")
+    expect("Microsoft's page is not Windows", windows(["Sign in to your account", "Enter password", "Password", "Forgot my password"]), "nil")
+    expect("credentials box", desktop(["Windows Security", "Enter network credentials", "User name", "Password", "OK"], ["3:40 PM"]), "credentials")
+    func showing(_ texts: [String]) -> String { WindowsPrompt.showing(in: texts.enumerated().map { line($0.element, Double($0.offset) / 12) }).map { String(describing: $0) } ?? "nil" }
+    expect("admin prompt over a browser", showing(["example.com", "User Account Control", "User name", "Password", "Yes"]), "adminPrompt(userBox: true)")
+    expect("a site's sign-in is the site's", showing(["portal.example.com", "Sign in to Portal", "Password", "Reset password"]), "nil")
+    expect("after the wake", [WindowsPrompt.afterWake([line("LocalAdmin", 0.5), line("Password", 0.6)]), WindowsPrompt.afterWake([line("3:40", 0.7)])].map { String(describing: $0) }.joined(separator: " "), "signIn(userBox: false) lockScreen")
+    expect("a Mac on Microsoft's page stays a Mac", RemoteOS.classify([line("Thu Dec 17 1:11 PM", 0.01), line("login.example.com", 0.1), line("Sign in to Contoso", 0.4), line("Password", 0.5)])?.name ?? "nil", "Mac")
     expect("admin prompt over a desktop", desktop(["User Account Control", "User name", "Password", "Yes"], ["3:40 PM", "12/17/2026"]), "adminPrompt(userBox: true)")
     expect("sign-in inside a remote desktop window", desktop(["Other user", "User name", "Password", "Sign in to: CORP"], ["3:40 PM", "12/17/2026"]), "signIn(userBox: true)")
+    func typedInto(_ kind: PickKind) -> String {
+        switch kind.text(username: "u", password: "p", prompt: .credentials) { case .text(let t): return t.debugDescription; case .refuse: return "refused" }
+    }
     // Line breaks in typed text: Shift+Enter, so a message is not sent at its first one; a sign-in keeps its Enter.
     if let keyMap = LayoutKeyMap.current() {
         var soft = TypingOptions()
@@ -639,6 +655,17 @@ if CommandLine.arguments.contains("--selftest") {
         let held = TextTyper.plan("a\nb", keyMap: keyMap, options: soft).keys.map(\.kind)
         expect("Shift goes down and up around the Enter", held.map { $0 == .shiftDown ? "down" : $0 == .shiftUp ? "up" : "key" }.joined(separator: " "), "key down key up key")
     }
+    expect("tabs in copied text", [RemoteTypingController.tabsAsSpaces("user\tpw"), RemoteTypingController.tabsAsSpaces("a\tb\nc"), RemoteTypingController.tabsAsSpaces("\tx")].joined(separator: "|"), "user\tpw|a    b\nc|    x")
+    if let keyMap = LayoutKeyMap.current() {
+        var soft = TypingOptions()
+        soft.softLineBreaks = true
+        expect("which plans press Enter themselves", [TextTyper.plan("pw\n", keyMap: keyMap).pressesEnter, TextTyper.plan("a\nb", keyMap: keyMap, options: soft).pressesEnter, TextTyper.plan("pw", keyMap: keyMap).pressesEnter].map { $0 ? "y" : "n" }.joined(), "ynn")
+    }
+    expect("Shift let go in a hold this Mac took back", [KeyEventTap.stillHeld([.shift], physical: SessionKeyRouter.command), KeyEventTap.stillHeld([.shift, .alt], physical: SessionKeyRouter.command | SessionKeyRouter.shift)]
+        .map { $0.sorted().map(\.rawValue).joined(separator: "+") }.joined(separator: "|"), "|shift")
+    expect("credentials box typing", [typedInto(.auto), typedInto(.userAndPassword), typedInto(.passwordOnly)].joined(separator: " "), #""u\tp" "u\tp" refused"#)
+    expect("1Password accounts", OnePassword.accounts(from: Data(#"[{"url":"work.1password.com","email":"tech@example.com","user_uuid":"U","account_uuid":"A1"},{"email":"x"}]"#.utf8)).map { "\($0.id) \($0.address)" }.joined(separator: "|"), "A1 work.1password.com")
+    expect("several accounts", [OnePassword.answered(status: 1, error: "found multiple accounts for filter"), OnePassword.classify("[ERROR] multiple accounts found. Use the --account flag").needsSetup].map { $0 ? "y" : "n" }.joined(), "yy")
     expect("the tool reaches 1Password", [OnePassword.answered(status: 0, error: ""), OnePassword.answered(status: 1, error: "[ERROR] account is not signed in"),
                                           OnePassword.answered(status: 1, error: "[ERROR] no account found for filter")].map { $0 ? "y" : "n" }.joined(), "yyn")
     expect("setup line", [OnePasswordSetup.summary(app: false, tool: false, worked: true), OnePasswordSetup.summary(app: true, tool: false, worked: true),
@@ -995,7 +1022,7 @@ if CommandLine.arguments.contains("--check-1password") {
             let started = Date()
             let lines = await SessionProbe.screenLines(windowID: w.windowID) ?? []
             let hosts = OnePassword.pageHosts(in: lines)
-            let windows = hosts.isEmpty ? WindowsPrompt.read(lines).map { "Windows: \($0.note)" } ?? "no site or Windows sign-in read" : hosts.joined(separator: ", ")
+            let windows = WindowsPrompt.showing(in: lines).map { "Windows: \($0.note)" } ?? (hosts.isEmpty ? "no site or Windows sign-in read" : hosts.joined(separator: ", "))
             let remembered = PickMemory.machine(fromTitle: w.title).flatMap(PickMemory.recall(machine:)).map { "; remembered: \($0.note)" } ?? ""
             let reads = RemoteOS.classify(lines).map { "reads as \($0.name)" } ?? "OS not recognised"
             found.all.append("session \"\(w.title)\": \(windows); \(reads)\(remembered) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
@@ -1267,7 +1294,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), CommandLine
     exit(ok ? 0 : 1)
 }
 
-// `--snapshot-1password <file.png> [new|setting|failed|ready]`: the same for the 1Password setup steps, with made-up answers.
+// `--snapshot-1password <file.png> [new|setting|accounts|failed|ready]`: the same for the 1Password setup steps, with made-up answers.
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot-1password"), CommandLine.arguments.count > i + 1 {
     diagnosticRun()
     let stage = CommandLine.arguments.count > i + 2 ? CommandLine.arguments[i + 2] : "new"
@@ -1275,6 +1302,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot-1password"), Command
     switch stage {
     case "setting": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .off, test: .idle)
     case "failed": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .off, test: .failed(OnePassword.Failure.integrationOff("").message))
+    case "accounts": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .on, test: .idle, accounts: [
+        OnePassword.Account(id: "a", email: "tech@example.com", address: "work.1password.com"), OnePassword.Account(id: "b", email: "me@example.net", address: "my.1password.com")])
     case "ready": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .on, test: .connected(128))
     default: setup = OnePasswordSetup(appInstalled: true, toolInstalled: false, link: .unknown, test: .idle)
     }

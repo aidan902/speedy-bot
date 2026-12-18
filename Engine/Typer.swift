@@ -3,6 +3,7 @@
 import CoreGraphics
 import Carbon.HIToolbox
 import Foundation
+import os
 
 public struct PlannedKey: Sendable, Equatable, CustomStringConvertible {
     public enum Kind: Sendable { case key, shiftDown, shiftUp }
@@ -29,9 +30,9 @@ public struct TypingOptions: Sendable {
     public var unicodeFallback = false
     /// Replace typographic characters by their ASCII cousins before mapping.
     public var asciiFold = true
-    /// A line break is typed as Shift+Enter: a new line in a chat, an email or a web form, where Enter alone would send
-    /// what has been typed so far. (A Windows command prompt takes it as Enter.) Off for command lines and sign-ins,
-    /// whose Enter is meant.
+    /// A line break is typed as Shift+Enter: a new line in a chat, an email or a form's text box, where Enter alone would
+    /// send what has been typed so far. (A Windows command prompt and one-line boxes still take it as Enter.) Off for
+    /// command lines and sign-ins, whose Enter is meant.
     public var softLineBreaks = false
     /// Default pace is ~33 characters a second. No ScreenConnect-specific figure exists; this is the conservative
     /// remote-desktop auto-type pace. `fast` is ~50/s for sessions that keep up.
@@ -47,6 +48,10 @@ public struct TypingOptions: Sendable {
 public struct TypingPlan: Sendable {
     public let keys: [PlannedKey]
     public let skipped: [Character]
+    /// The plan presses Enter itself somewhere (a sign-in), not only Shift+Enter for a new line.
+    public var pressesEnter: Bool {
+        keys.contains { $0.kind == .key && $0.keyCode == CGKeyCode(kVK_Return) && !$0.flags.contains(.maskShift) }
+    }
 }
 
 public enum TextTyper {
@@ -95,6 +100,14 @@ public enum TextTyper {
 
     static let modifierMask: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl]
 
+    /// ⌘ or ⌥ is down over a Windows session, where the key tap takes it out of the stream: the system's own list of
+    /// held keys may then never show it. Set by the key tap for as long as such a hold lasts.
+    private static let heldBack = OSAllocatedUnfairLock(initialState: false)
+    public static var modifierHeldBack: Bool {
+        get { heldBack.withLock { $0 } }
+        set { heldBack.withLock { $0 = newValue } }
+    }
+
     /// True while the user is PHYSICALLY holding Cmd/Shift/Option/Control (hardware state, ignores synthetic events).
     public static func physicalModifiersDown() -> Bool {
         !CGEventSource.flagsState(.hidSystemState).intersection(modifierMask).isEmpty
@@ -102,7 +115,7 @@ public enum TextTyper {
 
     /// Cmd / Control / Option physically held. Shift is left out on purpose: the typer presses Shift itself.
     public static func physicalCommandKeysDown() -> Bool {
-        !CGEventSource.flagsState(.hidSystemState).intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+        modifierHeldBack || !CGEventSource.flagsState(.hidSystemState).intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
     }
 
     public static var capsLockOn: Bool {
@@ -134,7 +147,7 @@ public enum TextTyper {
                         sawHardware: sawHardware, sawSoftwareOnly: sawSoftwareOnly)
         }
         while Date() < deadline {
-            let hw = held(.hidSystemState), sw = held(.combinedSessionState)
+            let hw = held(.hidSystemState) || modifierHeldBack, sw = held(.combinedSessionState)
             if hw { sawHardware = true } else if sw { sawSoftwareOnly = true }
             if !hw && !sw {
                 if quietSince == nil { quietSince = Date() }

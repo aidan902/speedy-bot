@@ -14,8 +14,9 @@ enum RemoteOS: String, Sendable {
         let squashed = lines.map { squash($0.text) }
         // Windows: its sign-in, admin prompt, Ctrl+Alt+Delete or PIN screen, its taskbar clock's date in the bottom
         // corner, or the taskbar's search box.
-        if let prompt = WindowsPrompt.read(lines), prompt != .lockScreen { return .windows }
-        let date = #"^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$"#
+        // (With a web address showing, a "sign-in" is a page in a browser, on a Mac just as well.)
+        if let prompt = WindowsPrompt.showing(in: lines), prompt != .lockScreen { return .windows }
+        let date = #"^(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2})$"#
         if lines.contains(where: { $0.top > 0.85 && $0.text.trimmingCharacters(in: .whitespaces).range(of: date, options: .regularExpression) != nil }) {
             return .windows
         }

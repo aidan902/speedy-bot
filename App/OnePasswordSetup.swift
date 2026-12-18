@@ -7,12 +7,21 @@ import SwiftUI
 final class OnePasswordSetup: ObservableObject {
     /// Whether `op` reaches the 1Password app ("Integrate with 1Password CLI" is on).
     enum Link: Equatable { case unknown, appClosed, off, on }
-    enum Test: Equatable { case idle, waiting, connected(Int), failed(String) }
+    enum Test: Equatable {
+        case idle, waiting, connected(Int), failed(String)
+        /// How many logins a test that worked found.
+        var count: Int? { if case .connected(let n) = self { return n } else { return nil } }
+    }
 
     @Published private(set) var appInstalled: Bool
     @Published private(set) var toolInstalled: Bool
     @Published private(set) var link: Link
     @Published private(set) var test: Test
+    /// The accounts in the 1Password app; with several, the tech says which one to use.
+    @Published private(set) var accounts: [OnePassword.Account]
+    @Published private(set) var account: String?
+    /// Told when a test has ended: the settings card and the first-run window say how the setup stands.
+    var onTested: (() -> Void)?
 
     private var timer: Timer?
     private var probing = false
@@ -32,15 +41,19 @@ final class OnePasswordSetup: ObservableObject {
         toolInstalled = OnePassword.cliPath != nil
         link = .unknown
         test = .idle
+        accounts = []
+        account = OnePassword.chosenAccount
     }
 
     /// Fixed answers, for a picture of the window (`--snapshot-1password`).
-    init(appInstalled: Bool, toolInstalled: Bool, link: Link, test: Test) {
+    init(appInstalled: Bool, toolInstalled: Bool, link: Link, test: Test, accounts: [OnePassword.Account] = []) {
         live = false
         self.appInstalled = appInstalled
         self.toolInstalled = toolInstalled
         self.link = link
         self.test = test
+        self.accounts = accounts
+        account = nil
     }
 
     static var appURL: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) }
@@ -53,13 +66,28 @@ final class OnePasswordSetup: ObservableObject {
     var step: Int {
         if !appInstalled { return 1 }
         if !toolInstalled { return 2 }
-        if link != .on { return 3 }
+        if !linked { return 3 }
         if case .connected = test { return 5 }
         return 4
     }
 
+    /// Several accounts and none chosen yet. (Not asked of a tech it already works for.)
+    var needsAccount: Bool { accounts.count > 1 && account == nil && test.count == nil && !(live && OnePassword.hasWorked) }
+    var linked: Bool { link == .on && !needsAccount }
+    /// The test can always be tried once there is something to test: when a step cannot tick by itself, its answer says why.
+    var canTest: Bool { appInstalled && toolInstalled && link != .appClosed && test != .waiting && !needsAccount }
+
+    func choose(_ id: String?) {
+        guard live, account != id else { return }
+        OnePassword.chosenAccount = id
+        account = id
+        if test != .waiting { test = .idle }
+    }
+
     func startWatching() {
         guard live else { return }
+        // An earlier "Connected" counts only while nothing has failed since.
+        if test.count != nil, !OnePassword.hasWorked { test = .idle }
         refresh()
         timer?.invalidate()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -77,19 +105,28 @@ final class OnePasswordSetup: ObservableObject {
     private func refresh() {
         if appInstalled != (Self.appURL != nil) { appInstalled.toggle() }
         if toolInstalled != (OnePassword.cliPath != nil) { toolInstalled.toggle() }
-        guard appInstalled, toolInstalled else { if link != .unknown { link = .unknown }; return }
-        guard Self.appRunning else { if link != .appClosed { link = .appClosed }; return }
+        guard appInstalled, toolInstalled else { set(.unknown); return }
+        guard Self.appRunning else { set(.appClosed); return }
         // Not while the test waits for Touch ID, and not more often than needed.
         guard !probing, test != .waiting, Date().timeIntervalSince(probedAt) > 2 else { return }
         probing = true
         Task { @MainActor in
+            let found = await OnePassword.accounts()
+            // An account chosen earlier and since removed from 1Password would fail every time.
+            if let account, !found.isEmpty, !found.contains(where: { $0.id == account }) { choose(nil) }
+            if accounts != found { accounts = found }
             let reached = await OnePassword.reachesApp()
             probing = false
             probedAt = Date()
             guard test != .waiting else { return }
-            let now: Link = reached ? .on : .off
-            if link != now { link = now }
+            set(reached ? .on : .off)
         }
+    }
+
+    private func set(_ now: Link) {
+        if link != now { link = now }
+        // "Connected" is not left standing once 1Password can no longer be reached.
+        if now != .on, test.count != nil { test = .idle }
     }
 
     /// Lists the logins once, as the panel does. 1Password asks the tech for Touch ID or their password.
@@ -110,6 +147,7 @@ final class OnePasswordSetup: ObservableObject {
                 test = .failed("1Password could not be read")
             }
             probedAt = Date()
+            onTested?()
         }
     }
 
@@ -133,7 +171,7 @@ struct OnePasswordSetupView: View {
     let onDone: () -> Void
     @State private var copied = false
 
-    private var connected: Bool { if case .connected = setup.test { return true } else { return false } }
+    private var connected: Bool { setup.test.count != nil }
     /// Help for when the steps are done but it still does not connect.
     private var showHelp: Bool {
         if case .failed = setup.test { return true }
@@ -167,7 +205,7 @@ struct OnePasswordSetupView: View {
                     PermissionRow(granted: setup.toolInstalled, title: "Install 1Password's command-line tool",
                                   detail: setup.toolInstalled
                                     ? "Installed."
-                                    : "A small free add-on made by 1Password. On the page that opens, click the first file ending in .pkg that is not a beta, open it from Downloads and click through to Install.",
+                                    : "A small free add-on made by 1Password. On the page that opens, next to “macOS (.pkg)” at the top, click “universal”. Open the file from Downloads and click through to Install.",
                                   buttonTitle: setup.toolInstalled ? nil : "Download", number: 2, current: setup.step == 2) {
                         NSWorkspace.shared.open(OnePasswordSetup.toolDownload)
                     }
@@ -180,14 +218,23 @@ struct OnePasswordSetupView: View {
                         .buttonStyle(.link).font(.caption).padding(.leading, 32)
                     }
                 }
-                PermissionRow(granted: setup.link == .on, title: "Let the tool talk to 1Password",
-                              detail: linkDetail,
-                              buttonTitle: setup.link == .on || !setup.appInstalled ? nil : setup.link == .appClosed ? "Open 1Password" : "Open Setting",
-                              number: 3, current: setup.step == 3) {
-                    if setup.link == .appClosed { setup.openApp() } else { NSWorkspace.shared.open(OnePasswordSetup.developerSettings) }
+                VStack(alignment: .leading, spacing: 6) {
+                    PermissionRow(granted: setup.linked, title: "Let the tool talk to 1Password",
+                                  detail: linkDetail,
+                                  buttonTitle: setup.link == .on || !setup.appInstalled ? nil : setup.link == .appClosed ? "Open 1Password" : "Open Setting",
+                                  number: 3, current: setup.step == 3) {
+                        if setup.link == .appClosed { setup.openApp() } else { NSWorkspace.shared.open(OnePasswordSetup.developerSettings) }
+                    }
+                    if setup.accounts.count > 1 {
+                        Picker("Account", selection: Binding(get: { setup.account }, set: { setup.choose($0) })) {
+                            if setup.account == nil { Text(setup.needsAccount ? "Choose…" : "The one used last").tag(String?.none) }
+                            ForEach(setup.accounts) { Text([$0.email, $0.address].filter { !$0.isEmpty }.joined(separator: "  ·  ")).tag(Optional($0.id)) }
+                        }
+                        .font(.callout).frame(maxWidth: 400).padding(.leading, 32)
+                    }
                 }
                 PermissionRow(granted: connected, title: "Test it", detail: testDetail,
-                              buttonTitle: setup.step < 4 || setup.test == .waiting ? nil : connected ? "Test Again" : "Test",
+                              buttonTitle: !setup.canTest ? nil : connected ? "Test Again" : "Test",
                               number: 4, current: setup.step == 4) { setup.runTest() }
             }
             .padding(14)
@@ -223,11 +270,12 @@ struct OnePasswordSetupView: View {
     }
 
     private var linkDetail: String {
+        if setup.needsAccount { return "On. 1Password has \(setup.accounts.count) accounts on this Mac: choose the one your work logins are in." }
         switch setup.link {
         case .on: return "On. For one-touch approval, also turn on Touch ID in 1Password under Settings > Security."
         case .appClosed: return "1Password is not running. Open it and unlock it first."
         case .off, .unknown:
-            return "In 1Password, go to Settings > Developer and tick “Integrate with 1Password CLI”. While you are there, turn on Touch ID under Security."
+            return "In 1Password, go to Settings > Developer and tick “Integrate with 1Password CLI”. While you are there, turn on Touch ID under Security.\(setup.canTest ? " Already ticked? Press Test." : "")"
         }
     }
 
@@ -265,8 +313,10 @@ final class OnePasswordSetupWindowController: NSObject, NSWindowDelegate {
         window.styleMask = [.titled, .closable]
         window.title = "Set Up 1Password"
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]   // over a full-screen session too
         window.delegate = self
         opened = window
+        setup.onTested = { [weak state] in state?.objectWillChange.send() }
         host.view.layoutSubtreeIfNeeded()
         window.setContentSize(host.view.fittingSize)
         window.center()
@@ -276,7 +326,10 @@ final class OnePasswordSetupWindowController: NSObject, NSWindowDelegate {
         setup.startWatching()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()   // a keypad press does not let Speedy Bot come forward: never behind the session
     }
+
+    var isOpen: Bool { window.isVisible }
 
     /// The steps are only checked while the window is up.
     func windowWillClose(_ notification: Notification) {

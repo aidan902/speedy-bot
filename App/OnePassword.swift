@@ -15,13 +15,14 @@ enum OnePassword {
     }
 
     enum Failure: Error {
-        case notInstalled, integrationOff(String), cancelled, failed(String)
+        case notInstalled, integrationOff(String), chooseAccount, cancelled, failed(String)
 
         /// For the log: which failure, never the tool's own words.
         var kind: String {
             switch self {
             case .notInstalled: return "not installed"
             case .integrationOff: return "CLI integration off or app not reachable"
+            case .chooseAccount: return "several accounts, none chosen"
             case .cancelled: return "not unlocked / cancelled"
             case .failed: return "failed"
             }
@@ -31,6 +32,7 @@ enum OnePassword {
             switch self {
             case .notInstalled: return "1Password's command-line tool is not installed on this Mac"
             case .integrationOff: return "Speedy Bot could not reach the 1Password app. Open and unlock 1Password, then check Settings > Developer > Integrate with 1Password CLI"
+            case .chooseAccount: return "1Password has more than one account on this Mac. Choose the one to use in Set Up 1Password"
             case .cancelled: return "1Password was not unlocked"
             case .failed(let why): return "1Password: \(why)"
             }
@@ -39,7 +41,7 @@ enum OnePassword {
         /// Something on this Mac still has to be set up (Set Up 1Password walks through it).
         var needsSetup: Bool {
             switch self {
-            case .notInstalled, .integrationOff: return true
+            case .notInstalled, .integrationOff, .chooseAccount: return true
             case .cancelled, .failed: return false
             }
         }
@@ -62,21 +64,55 @@ enum OnePassword {
     /// 1Password has listed its logins for Speedy Bot on this Mac, and nothing about the setup has failed since.
     static var hasWorked: Bool { cliPath != nil && SpeedyShared.bool(SpeedyShared.onePasswordWorkedKey, default: false) }
 
+    /// An account signed in to the 1Password app on this Mac.
+    struct Account: Identifiable, Hashable, Sendable {
+        let id: String
+        let email: String
+        let address: String
+    }
+
+    /// The accounts the 1Password app offers its tool. Asks the tech for nothing; [] while the tool cannot reach the app.
+    static func accounts() async -> [Account] {
+        guard let path = cliPath else { return [] }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: execute(path, ["account", "list", "--format", "json"], disclaim: true).map { accounts(from: $0.out) } ?? [])
+            }
+        }
+    }
+
+    static func accounts(from json: Data) -> [Account] {
+        guard let rows = try? JSONSerialization.jsonObject(with: json) as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard let id = row["account_uuid"] as? String, !id.isEmpty else { return nil }
+            return Account(id: id, email: row["email"] as? String ?? "", address: row["url"] as? String ?? "")
+        }
+    }
+
+    /// The account to use when there are several (nil: the tool's own choice). Only its id is kept.
+    static var chosenAccount: String? {
+        get { SpeedyShared.defaults.string(forKey: SpeedyShared.onePasswordAccountKey) }
+        set { SpeedyShared.defaults.set(newValue, forKey: SpeedyShared.onePasswordAccountKey) }
+    }
+
+    private static var accountArguments: [String] { chosenAccount.map { ["--account", $0] } ?? [] }
+
     /// Does `op` reach the 1Password app (Integrate with 1Password CLI is on)? Asks the tech for nothing.
     static func reachesApp() async -> Bool {
         guard let path = cliPath else { return false }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let r = execute(path, ["whoami"], disclaim: true)
+                let r = execute(path, ["whoami"] + accountArguments, disclaim: true)
                 continuation.resume(returning: r.map { answered(status: $0.status, error: String(decoding: $0.err, as: UTF8.self)) } ?? false)
             }
         }
     }
 
-    /// What `op whoami` says when it reaches the app: an account, or that none has been approved yet ("account is not
-    /// signed in"). With the integration off it finds no account at all.
+    /// What `op whoami` says when it reaches the app: an account, that none has been approved yet ("account is not
+    /// signed in"), or that there are several to choose from. With the integration off it finds no account at all.
     static func answered(status: Int32, error: String) -> Bool {
-        status == 0 || error.lowercased().contains("not signed in")
+        let message = error.lowercased()
+        return status == 0 || message.contains("not signed in") || message.contains("multiple accounts")
     }
 
     /// Logins, passwords, servers and databases across every vault the account can see.
@@ -126,7 +162,7 @@ enum OnePassword {
         guard let path = cliPath else { throw Failure.notInstalled }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let result = execute(path, arguments, disclaim: true) else {
+                guard let result = execute(path, arguments + accountArguments, disclaim: true) else {
                     continuation.resume(throwing: Failure.failed("could not start the command-line tool"))
                     return
                 }
@@ -145,6 +181,7 @@ enum OnePassword {
     /// What op's error text means for the tech.
     static func classify(_ errorText: String) -> Failure {
         let message = errorText.lowercased()
+        if message.contains("multiple accounts") { return .chooseAccount }
         if message.contains("integration") || message.contains("no accounts configured") || message.contains("connecting to desktop app")
             || message.contains("app is not running") || message.contains("operation not permitted")
             || message.contains("no account found") {   // what a blocked op says: it cannot see the app's accounts

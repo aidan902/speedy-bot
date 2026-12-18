@@ -68,6 +68,12 @@ final class RemoteTypingController {
     private var hotKeyCode = CGKeyCode(kVK_ANSI_V)
     private var hotKeyModifiers = cmdKey | shiftKey
     private var escKey: GlobalHotKey?
+    /// Return and Enter while something is being typed: let through, they would send or run the half typed so far.
+    /// They are kept, and Return is pressed once the text is all there.
+    private var returnKeys: [GlobalHotKey] = []
+    private var returnWanted = false
+    /// The last typing that ended well: a Return pressed in its last instant, already taken from the remote, still goes out.
+    private var justTyped: (focus: FocusProbe, at: Date)?
     private var observers: [NSObjectProtocol] = []
     private var enabled = false
     /// The Password key: Speedy Bot is not Off and typing is on. Unlike `enabled`, no session has to be open (it
@@ -117,6 +123,7 @@ final class RemoteTypingController {
     private func build() {
         registerHotKey()
         escKey = GlobalHotKey(keyCode: kVK_Escape, carbonModifiers: 0) { [weak self] in self?.cancelled.set(true) }
+        returnKeys = [kVK_Return, kVK_ANSI_KeypadEnter].map { GlobalHotKey(keyCode: $0, carbonModifiers: 0) { [weak self] in self?.returnPressed() } }
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -362,9 +369,10 @@ final class RemoteTypingController {
         }
         var options = state.fastTyping ? TypingOptions.fast : TypingOptions()
         if secret { options.asciiFold = false }
-        // Copied text with several lines goes in whole: Enter at the first line break would send a message or submit a
-        // form halfway through. A sign-in's own Enter (after the password) is a real one.
+        // Copied text with several lines goes in whole: Enter at the first line break would send a message halfway
+        // through. A sign-in's own Enter (after the password) is a real one.
         options.softLineBreaks = !secret
+        let text = secret ? text : Self.tabsAsSpaces(text)
         let plan = TextTyper.plan(text, keyMap: keyMap, options: options)
         guard plan.skipped.isEmpty else {
             var seen = Set<Character>()
@@ -376,6 +384,17 @@ final class RemoteTypingController {
         }
         return (plan, options)
     }
+
+    /// Tabs in copied text: a Tab key moves the keyboard on, in a web mail or a ticket often to the Send button, which
+    /// the next space then presses. So text with several lines, or that begins with a tab, gets spaces. One line keeps
+    /// its Tab key: "user<tab>password" fills in two boxes.
+    nonisolated static func tabsAsSpaces(_ text: String) -> String {
+        guard text.contains("\n") || text.hasPrefix("\t") else { return text }
+        return text.replacingOccurrences(of: "\t", with: "    ")
+    }
+
+    /// Text is being typed, or a login is on its way into the session: nothing else may take the front now.
+    var isWorking: Bool { typing || pickInFlight }
 
     // MARK: 1Password
 
@@ -443,6 +462,7 @@ final class RemoteTypingController {
             } else {
                 SpeedyShared.defaults.set(true, forKey: SpeedyShared.onePasswordSetupShownKey)
                 state.showOnePasswordSetup?()
+                Toast.show("1Password is not set up on this Mac yet. Follow the steps, or come back to them from the menu bar icon > Set Up 1Password…", seconds: 5)
             }
             return
         }
@@ -485,9 +505,10 @@ final class RemoteTypingController {
         picker.show(place: focus.title ?? "the session", session: focus.title ?? "", over: window.map(Self.appKitFrame), target: front,
                     preferred: machine.flatMap(PickMemory.recall(machine:)), reading: {
             let lines = await screen.value
-            let hosts = OnePassword.pageHosts(in: lines)
+            let prompt = WindowsPrompt.showing(in: lines)
+            // With a Windows prompt up, a site behind it says nothing about which login is wanted.
+            let hosts = prompt == nil ? OnePassword.pageHosts(in: lines) : []
             SpeedyShared.log.notice("1Password: remote page read as \(hosts.first ?? "no site", privacy: .private)")
-            let prompt = hosts.isEmpty ? WindowsPrompt.read(lines) : nil
             if let prompt { SpeedyShared.log.notice("1Password: Windows screen \(String(describing: prompt), privacy: .public)") }
             return PageReading(hosts: hosts, windowsNote: prompt?.note)
         }) { [weak self] item, kind in
@@ -602,8 +623,28 @@ final class RemoteTypingController {
             // that PC's own account, then Enter).
             var prompt: WindowsPrompt?
             if target.pageHost == nil, let screen = target.screen {
-                let lines = await screen.value
-                if OnePassword.pageHosts(in: lines).isEmpty, var found = WindowsPrompt.read(lines) {
+                if var found = WindowsPrompt.showing(in: await screen.value) {
+                    // That was read when the search opened. A prompt answered or timed out since then must not leave
+                    // the password, and an Enter, to whatever has the keyboard now: the screen is read again.
+                    if let windowID = target.windowID {
+                        var again = await SessionProbe.screenLines(windowID: windowID)
+                        if let lines = again, WindowsPrompt.showing(in: lines) == nil {
+                            try? await Task.sleep(for: .milliseconds(400))   // a redraw caught halfway
+                            again = await SessionProbe.screenLines(windowID: windowID)
+                        }
+                        if stoppedByTech() { stop("Stopped. Nothing was typed"); return }
+                        if let lines = again {
+                            guard let now = WindowsPrompt.showing(in: lines) else {
+                                stop("The Windows sign-in is no longer showing. Nothing was typed")
+                                return
+                            }
+                            found = now
+                        }
+                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, target.focus.stillFocused() else {
+                            stop("\(target.name) is no longer in front. Nothing was typed")
+                            return
+                        }
+                    }
                     if found == .lockScreen, let windowID = target.windowID {
                         // A bare Shift tap lifts the lock screen picture; then the screen is read again.
                         WindowsPrompt.wake()
@@ -613,7 +654,7 @@ final class RemoteTypingController {
                             stop("\(target.name) is no longer in front. Nothing was typed")
                             return
                         }
-                        found = WindowsPrompt.read(await SessionProbe.screenLines(windowID: windowID) ?? []) ?? .lockScreen
+                        found = WindowsPrompt.afterWake(await SessionProbe.screenLines(windowID: windowID) ?? [])
                     }
                     prompt = found
                 }
@@ -644,6 +685,10 @@ final class RemoteTypingController {
         if releaseKey == nil { cancelled.set(false) }
         sessionInFront.set(true)
         escKey?.register()
+        returnWanted = false
+        justTyped = nil
+        // Not for a sign-in, which presses Enter itself: that press would be taken as well.
+        if !plan.pressesEnter { returnKeys.forEach { $0.register() } }
         state.typing = true
         SpeedyShared.log.notice("typing started")   // no lengths: the clipboard is often a password
 
@@ -666,13 +711,40 @@ final class RemoteTypingController {
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self.finish(released: released, posted: posted, total: plan.keys.count)
+                    self.finish(released: released, posted: posted, total: plan.keys.count, focus: focus)
                 }
             }
         }
     }
 
-    private func finish(released: Bool, posted: Int, total: Int) {
+    /// Return, pressed while text was being typed.
+    private func returnPressed() {
+        if typing {
+            returnWanted = true
+            SpeedyShared.log.notice("typing: Return waits until the text is all typed")
+        } else if let last = justTyped, Date().timeIntervalSince(last.at) < 0.5 {
+            justTyped = nil
+            pressReturn(last.focus)
+        }
+    }
+
+    /// The tech's own Return, after the text it belongs to, if the keyboard is still where the text went.
+    private func pressReturn(_ focus: FocusProbe) {
+        guard !cancelled.get(), NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid, focus.stillFocused() else {
+            Toast.show("Return was not pressed: the session is no longer in front", seconds: 2.5)
+            return
+        }
+        TextTyper.postKey(CGKeyCode(kVK_Return), source: TextTyper.makeSource())
+        SpeedyShared.log.notice("typing: Return pressed after the text")
+    }
+
+    private func finish(released: Bool, posted: Int, total: Int, focus: FocusProbe) {
+        returnKeys.forEach { $0.unregister() }   // before Return is pressed below, or it would be taken too
+        let wanted = returnWanted
+        returnWanted = false
+        if released, posted == total {
+            if wanted { pressReturn(focus) } else { justTyped = (focus, Date()) }
+        }
         typing = false
         localRun = false
         resyncShortcuts()
@@ -683,7 +755,7 @@ final class RemoteTypingController {
         if !released {
             Toast.show("Let go of the keys, then press \(retryLabel) again", seconds: 3)
         } else if posted < total {
-            Toast.show("Typing stopped", seconds: 2)
+            Toast.show(wanted ? "Typing stopped partway. Return was not pressed" : "Typing stopped partway", seconds: 2.5)
         }
     }
 }

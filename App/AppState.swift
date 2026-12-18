@@ -198,6 +198,9 @@ final class AppState: ObservableObject {
         keys.localShortcuts = { [weak self] in self?.localShortcuts() ?? [] }
         return keys
     }()
+    /// Text, a login or a Multi Ping is going into a session right now: bringing a chat app forward would cut it off
+    /// halfway.
+    var workingInSession: Bool { typer.isWorking || multiPing.busy }
     private var workspaceObservers: [NSObjectProtocol] = []
     private var reloading = false
     private var permissionTimer: Timer?

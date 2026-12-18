@@ -22,6 +22,8 @@ enum WindowsPrompt: Equatable, Sendable {
     case ctrlAltDel
     /// Windows wants a PIN, not a password.
     case pin
+    /// "Enter your credentials" (Windows Security: a network share, Run as different user), the keyboard in User name.
+    case credentials
 
     /// Letters and digits only, lower-case: OCR spacing and punctuation vary.
     private static func squash(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
@@ -36,7 +38,10 @@ enum WindowsPrompt: Equatable, Sendable {
             if words == "recyclebin" || words == "typeheretosearch" { return true }
             guard line.top > 0.9 else { return false }
             let text = line.text.trimmingCharacters(in: .whitespaces)
+            // Nothing on the sign-in or lock screen is this low down: their big clock is well above it.
             return words == "search"
+                || text.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil
+                || text.range(of: #"^\d{4}[/.-]\d{1,2}[/.-]\d{1,2}$"#, options: .regularExpression) != nil
                 || text.range(of: #"^\d{1,2}:\d{2}\s*[AaPp]\.?[Mm]\.?(\s+\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})?$"#, options: .regularExpression) != nil
                 || text.range(of: #"^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$"#, options: .regularExpression) != nil
         }
@@ -51,10 +56,14 @@ enum WindowsPrompt: Equatable, Sendable {
         if (says("useraccountcontrol") || says("doyouwanttoallowthisapp") || says("enteranadminusername")), passwordBox {
             return .adminPrompt(userBox: userBox)
         }
+        if says("windowssecurity") || says("enternetworkcredentials") || says("enteryourcredentials"), userBox, passwordBox { return .credentials }
         // On a PC that is already logged in, "Password" with "Sign in to…" or "Reset password" is a web page or a
-        // program's own window: it gets the password alone. Enter there would submit it before the tech is ready.
-        // Only Windows' own words still count (a sign-in screen inside a remote desktop window on that PC).
-        if desktopShowing(lines), !box("otheruser"), !says("howdoisignintoanotherdomain") { return nil }
+        // program's own window, and so is Microsoft's "Sign in to your account" anywhere: it gets the password alone.
+        // Enter there would submit it before the tech is ready. Windows' own words still count, and so does another
+        // PC's screen inside a Remote Desktop or Hyper-V window.
+        let windowsOwn = box("otheruser") || says("howdoisignintoanotherdomain") || says("iforgotmypin") || says("pressctrlaltdel")
+            || says("remotedesktopconnection") || says("virtualmachineconnection")
+        if desktopShowing(lines) || says("signintoyouraccount"), !windowsOwn { return nil }
         if says("ctrlaltdelete") || says("ctrlaltdel") { return .ctrlAltDel }
         let signInWords = says("signinoptions") || box("otheruser") || says("signinto") || says("iforgotmypassword")
             || says("iforgotmypin") || says("howdoisignintoanotherdomain") || says("resetpassword")
@@ -64,6 +73,25 @@ enum WindowsPrompt: Equatable, Sendable {
         let date = squashed.contains { line in weekdays.contains { line.hasPrefix($0) } }
         if clock, date, !passwordBox, !userBox { return .lockScreen }
         return nil
+    }
+
+    /// The Windows prompt showing in a session, or nil. With a web address on the screen only an admin prompt or a
+    /// credentials box counts: those open over a browser, and its page must not hide them (the password alone would
+    /// land in their User name box, in plain text). A sign-in or lock screen never shows an address.
+    static func showing(in lines: [SessionProbe.Line]) -> WindowsPrompt? {
+        guard let prompt = read(lines) else { return nil }
+        switch prompt {
+        case .adminPrompt, .credentials: return prompt
+        case .signIn, .lockScreen, .ctrlAltDel, .pin: return OnePassword.pageHosts(in: lines).isEmpty ? prompt : nil
+        }
+    }
+
+    /// Right after the lock screen was woken: a bare Password box (a PC with one local account shows no other words)
+    /// is its sign-in.
+    static func afterWake(_ lines: [SessionProbe.Line]) -> WindowsPrompt {
+        if let prompt = read(lines) { return prompt }
+        let squashed = lines.map { squash($0.text) }
+        return squashed.contains("password") ? .signIn(userBox: squashed.contains("username")) : .lockScreen
     }
 
     /// Shown in the search box, so the tech knows what one press will do.
@@ -76,6 +104,7 @@ enum WindowsPrompt: Equatable, Sendable {
         case .lockScreen: return "Windows lock screen: woken first, then signed in"
         case .ctrlAltDel: return "Windows wants Ctrl+Alt+Delete first (ScreenConnect's button)"
         case .pin: return "Windows is asking for a PIN, not a password"
+        case .credentials: return "Windows Security: types the username, Tab, then the password"
         }
     }
 
@@ -96,6 +125,9 @@ enum WindowsPrompt: Equatable, Sendable {
             return .refuse("Windows wants Ctrl+Alt+Delete first. Use ScreenConnect's Ctrl+Alt+Del, then press Password again")
         case .pin:
             return .refuse("Windows is asking for a PIN. Choose Sign-in options and the password, then press Password again")
+        case .credentials:
+            guard !username.isEmpty else { return .refuse("Windows wants a user name and that login has none. Nothing was typed") }
+            return .text(username + "\t" + password)   // as saved: the account is another machine's
         }
     }
 
@@ -146,8 +178,8 @@ enum PickKind: String, Sendable, CaseIterable {
     func text(username: String, password: String, prompt: WindowsPrompt?) -> WindowsPrompt.Typing {
         // A lock screen still up, Ctrl+Alt+Delete or a PIN: nothing can be typed, whichever button.
         if let prompt, [.lockScreen, .ctrlAltDel, .pin].contains(prompt) { return prompt.typing(username: username, password: password) }
-        let windows = prompt != nil
-        let userBox = prompt == .signIn(userBox: true) || prompt == .adminPrompt(userBox: true)
+        let windows = prompt != nil && prompt != .credentials
+        let userBox = prompt == .signIn(userBox: true) || prompt == .adminPrompt(userBox: true) || prompt == .credentials
         let enter = windows ? "\n" : ""
         func user() -> String { windows ? WindowsPrompt.localAccount(username) : username }
         switch self {
@@ -158,7 +190,7 @@ enum PickKind: String, Sendable, CaseIterable {
             return .text(user() + "\t" + password + enter)
         case .passwordOnly:
             // The keyboard is in Windows' User name box: the password would show there in plain text.
-            if userBox { return .refuse("Windows is showing a User name box, where a password would show in plain text. Use User + Password") }
+            if userBox { return .refuse("Windows is showing a User name box, where a password would show in plain text. Use Username + Password") }
             return .text(password + enter)
         case .userOnly:
             guard !username.isEmpty else { return .refuse("That login has no username") }
