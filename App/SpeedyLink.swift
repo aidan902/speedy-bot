@@ -14,10 +14,12 @@ enum SpeedyLink {
         case start
         case show
         case multiPing = "multiping"
+        /// The Set Up 1Password window (scripts/setup-1password.sh ends there).
+        case setUpOnePassword = "setup-1password"
     }
 
     private static let aliases: [String: Action] = [
-        "disable": .off, "open": .show, "window": .show, "ping": .multiPing, "status": .start, "": .start,
+        "disable": .off, "open": .show, "window": .show, "ping": .multiPing, "status": .start, "": .start, "1password": .setUpOnePassword, "onepassword": .setUpOnePassword,
     ]
 
     /// `speedybot://toggle`, `speedybot:toggle` and `speedybot:///toggle` all name the same action.

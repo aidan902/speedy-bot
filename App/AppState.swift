@@ -398,6 +398,7 @@ final class AppState: ObservableObject {
         case .start: publishState()
         case .show: page = .switches; showWindow?()
         case .multiPing: page = .multiPing; showWindow?()
+        case .setUpOnePassword: showOnePasswordSetup?()
         }
         return true
     }

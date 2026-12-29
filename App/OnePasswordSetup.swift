@@ -34,6 +34,8 @@ final class OnePasswordSetup: ObservableObject {
     /// 1Password's own documented link to its Developer settings.
     static let developerSettings = URL(string: "onepassword://settings/developers")!
     static let homebrewCommand = "brew install --cask 1password-cli"
+    /// Every step at once, in Terminal (scripts/setup-1password.sh, attached to each release).
+    static let terminalCommand = "curl -fsSL https://github.com/aidan902/speedy-bot/releases/latest/download/setup-1password.sh | bash"
 
     init() {
         live = true
@@ -170,6 +172,7 @@ struct OnePasswordSetupView: View {
     var homebrew = OnePasswordSetup.hasHomebrew
     let onDone: () -> Void
     @State private var copied = false
+    @State private var copiedTerminal = false
 
     private var connected: Bool { setup.test.count != nil }
     /// Help for when the steps are done but it still does not connect.
@@ -241,6 +244,14 @@ struct OnePasswordSetupView: View {
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor)))
 
+            if !connected, setup.step <= 3 {
+                Button(copiedTerminal ? "Copied. Paste it into Terminal and press Return" : "Or do every step in Terminal: copy the command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(OnePasswordSetup.terminalCommand, forType: .string)
+                    copiedTerminal = true
+                }
+                .buttonStyle(.link).font(.caption)
+            }
             if connected {
                 Label("Ready. Click into a ScreenConnect session and press \(shortcut()): your logins open beside it. Click one to type it.",
                       systemImage: "checkmark.circle.fill")

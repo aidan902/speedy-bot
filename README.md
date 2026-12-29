@@ -58,7 +58,15 @@ You can come back to that window any time from the menu bar icon > Set Up Permis
 
 ## Setting up 1Password (optional)
 
-To type logins from 1Password into sessions, once per Mac: menu bar icon > **Set Up 1Password…**. It shows four steps, each with a button that takes you to the right place, and ticks them as they are done.
+To type logins from 1Password into sessions, once per Mac. The quickest way is one command in Terminal, which does every step below, skips what is done already and installs or updates Speedy Bot too if needed:
+
+```bash
+curl -fsSL https://github.com/aidan902/speedy-bot/releases/latest/download/setup-1password.sh | bash
+```
+
+It checks that everything it downloads is signed by AgileBits (1Password's maker) before installing it, asks for the Mac's password only to put the command-line tool in /usr/local/bin (Macs with Homebrew skip that), and never reads a login. Add `-s -- --check` after `bash` to see what it would do without changing anything.
+
+Or step by step: menu bar icon > **Set Up 1Password…**. It shows four steps, each with a button that takes you to the right place, and ticks them as they are done.
 
 1. **Install 1Password for Mac** ([download](https://1password.com/downloads/mac)), open it and sign in.
 2. **Install 1Password's command-line tool.** On [1Password's download page](https://app-updates.agilebits.com/product_history/CLI2), next to **macOS (.pkg)** at the top, click **universal**. Open the file from Downloads and click through to Install. With Homebrew: `brew install --cask 1password-cli`.

@@ -237,6 +237,7 @@ if CommandLine.arguments.contains("--selftest") {
     expect("link case", link("SPEEDYBOT://Auto"), "auto")
     expect("link alias", link("speedybot://disable"), "off")
     expect("link multiping", link("speedybot://multiping"), "multiping")
+    expect("link 1password setup", [link("speedybot://setup-1password"), link("speedybot://1password")].joined(separator: " "), "setup-1password setup-1password")
     expect("link bare", link("speedybot://"), "start")
     expect("link unknown", link("speedybot://typeit"), "nil")
     expect("link other scheme", link("https://toggle"), "nil")
@@ -1001,6 +1002,19 @@ if CommandLine.arguments.contains("--browser-probe") {
             print("  ax window: AXDocument host=\(doc) web areas=\(hosts) elements=\(seen)")
         }
     }
+    exit(0)
+}
+
+// `--set-1password-account ID`: the 1Password account Speedy Bot uses when the Mac has several (an id from
+// `op account list`). For scripts/setup-1password.sh; prints what it did and exits.
+if let i = CommandLine.arguments.firstIndex(of: "--set-1password-account") {
+    let id = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : ""
+    guard (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+        print("usage: --set-1password-account ACCOUNT_ID   (the account_uuid from: op account list --format json)")
+        exit(2)
+    }
+    OnePassword.chosenAccount = id
+    print("Speedy Bot will use 1Password account \(id)")
     exit(0)
 }
 
