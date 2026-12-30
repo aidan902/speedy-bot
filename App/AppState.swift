@@ -158,6 +158,10 @@ final class AppState: ObservableObject {
         passwordSlots = PanelSlot.defaultOrder
         PanelSlot.order = passwordSlots
     }
+    /// Enter after a 1Password password: never, when the login was picked with Return, or always.
+    @Published var passwordEnter: PasswordEnter = PasswordEnter.current {
+        didSet { PasswordEnter.current = passwordEnter }
+    }
     /// The tech's own shortcut for typing a 1Password password into a session (nil = the standard ⌃Space).
     @Published private(set) var passwordShortcut: HotKeySpec?
     /// Why screenshots are not being seen, when they are not (shown in the window).

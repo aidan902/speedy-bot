@@ -75,6 +75,8 @@ Or step by step: menu bar icon > **Set Up 1Password…**. It shows four steps, e
 
 Then click into a ScreenConnect session and press ⌃Space.
 
+To have Enter pressed after the password, choose it under Settings > 1Password passwords > **After the password**: **Don't press Enter** (the default), **Press Enter when I pick with Return** (Return in the panel types the password and then Enter; a click, 1–5 or ⌃Space again types it without), or **Always press Enter**. Enter comes a tenth of a second after the password's last key, and only if the window it went into still has the keyboard. Username alone never gets one, and Windows sign-in screens and admin prompts always do.
+
 If the test does not connect: 1Password has to be open and unlocked; if macOS asks to let `op` or Speedy Bot use data from 1Password, click Allow (refused before? System Settings > Privacy & Security > Files & Folders); in 1Password, keep Settings > General > **Keep 1Password in the menu bar** on; then quit 1Password completely, open it again and test once more.
 
 Your logins stay in 1Password on your Mac. Speedy Bot reads them only to type them, and sends them nowhere else.

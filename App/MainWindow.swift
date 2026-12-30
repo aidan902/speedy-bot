@@ -267,6 +267,13 @@ struct MainView: View {
                              resetLabel: state.passwordShortcut == nil ? nil : HotKeySpec.defaultPasswordLabel) { state.setPasswordShortcut($0) }
         }
         RowDivider()
+        OptionRow(title: "After the password", caption: passwordEnterCaption) {
+            Picker("After the password", selection: $state.passwordEnter) {
+                ForEach(PasswordEnter.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden().fixedSize()
+        }
+        RowDivider()
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Panel rows")
@@ -281,6 +288,15 @@ struct MainView: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private var passwordEnterCaption: String {
+        let signIn = "Windows sign-in screens and admin prompts always get Enter, so they sign straight in."
+        switch state.passwordEnter {
+        case .never: return signIn
+        case .afterReturn: return "Return in the panel types the password, then Enter. A click, 1–5 or \(state.passwordShortcutLabel) again types it without. " + signIn
+        case .always: return "Enter is pressed a tenth of a second after the password's last key. Username alone never gets one."
+        }
     }
 
     @ViewBuilder private var sessionShortcutOptions: some View {

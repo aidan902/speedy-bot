@@ -72,6 +72,8 @@ final class RemoteTypingController {
     /// They are kept, and Return is pressed once the text is all there.
     private var returnKeys: [GlobalHotKey] = []
     private var returnWanted = false
+    /// The text being typed is a 1Password pick that asked for Enter after it.
+    private var enterAfter = false
     /// The last typing that ended well: a Return pressed in its last instant, already taken from the remote, still goes out.
     private var justTyped: (focus: FocusProbe, at: Date)?
     private var observers: [NSObjectProtocol] = []
@@ -511,8 +513,8 @@ final class RemoteTypingController {
             SpeedyShared.log.notice("1Password: remote page read as \(hosts.first ?? "no site", privacy: .private)")
             if let prompt { SpeedyShared.log.notice("1Password: Windows screen \(String(describing: prompt), privacy: .public)") }
             return PageReading(hosts: hosts, windowsNote: prompt?.note)
-        }) { [weak self] item, kind in
-            self?.typePick(item, kind: kind, target: target)
+        }) { [weak self] item, kind, byReturn in
+            self?.typePick(item, kind: kind, byReturn: byReturn, target: target)
         }
     }
 
@@ -548,13 +550,14 @@ final class RemoteTypingController {
             SpeedyShared.log.notice("1Password: picker opened over a browser page on \(host, privacy: .public)")
             let target = PasswordTarget(app: front, window: window, focus: focus.probe, name: "The browser", pageHost: host)
             self.picker.show(place: "\(host) on this Mac", session: "", over: window.map(Self.appKitFrame), target: front,
-                             reading: { PageReading(hosts: [host], windowsNote: nil) }) { [weak self] item, kind in
-                self?.typePick(item, kind: kind, target: target)
+                             reading: { PageReading(hosts: [host], windowsNote: nil) }) { [weak self] item, kind, byReturn in
+                self?.typePick(item, kind: kind, byReturn: byReturn, target: target)
             }
         }
     }
 
-    private func typePick(_ item: OnePassword.Item, kind: PickKind, target: PasswordTarget) {
+    /// `byReturn`: the login was picked with Return in the panel (for "Press Enter when I pick with Return").
+    private func typePick(_ item: OnePassword.Item, kind: PickKind, byReturn: Bool, target: PasswordTarget) {
         // From the pick on, Esc stops it (and is not passed on to the remote), as does switching Speedy Bot off.
         pickInFlight = true
         localRun = target.pageHost != nil
@@ -659,16 +662,18 @@ final class RemoteTypingController {
                     prompt = found
                 }
             }
-            let text: String
+            let typed: String
             switch kind.text(username: secrets.username, password: password, prompt: prompt) {
             case .refuse(let why): stop(why); return
-            case .text(let t): text = t
+            case .text(let t): typed = t
             }
-            let how = " (\(kind.rawValue)\(prompt.map { ", Windows \(String(describing: $0))" } ?? ""))"
+            // Enter after the password, a moment after its last key: a Windows sign-in's own, or as chosen in Settings.
+            let (text, enter) = PasswordEnter.split(typed, prompt: prompt, kind: kind, byReturn: byReturn, setting: PasswordEnter.current)
+            let how = " (\(kind.rawValue)\(prompt.map { ", Windows \(String(describing: $0))" } ?? "")\(enter.map { ", then Enter: \($0)" } ?? ""))"
             guard !self.typing, let (plan, options) = self.typingPlan(text, secret: true), !plan.keys.isEmpty else { stop(nil); return }
             SpeedyShared.log.notice("1Password: typing a pick into \(target.pageHost == nil ? "the session" : "the browser", privacy: .public)\(how, privacy: .public)")
             self.pickInFlight = false
-            self.start(plan: plan, options: options, focus: target.focus, releaseKey: CGKeyCode(kVK_Return), retry: "Password")
+            self.start(plan: plan, options: options, focus: target.focus, releaseKey: CGKeyCode(kVK_Return), retry: "Password", enterAfter: enter != nil)
         }
     }
 
@@ -677,7 +682,9 @@ final class RemoteTypingController {
     /// `releaseKey`: the key that started this (the shortcut's, or Return in the 1Password search), which has to be
     /// up before anything is typed.
     /// `retry`: what the "let go of the keys" note says to press again (the shortcut when nil).
-    private func start(plan: TypingPlan, options: TypingOptions, focus: FocusProbe, releaseKey: CGKeyCode? = nil, retry: String? = nil) {
+    /// `enterAfter`: press Enter once all of it is typed (a 1Password pick's password; see `PasswordEnter`).
+    private func start(plan: TypingPlan, options: TypingOptions, focus: FocusProbe, releaseKey: CGKeyCode? = nil, retry: String? = nil,
+                       enterAfter: Bool = false) {
         typing = true
         targetPID = focus.pid
         retryLabel = retry ?? state.typingShortcutLabel
@@ -686,8 +693,9 @@ final class RemoteTypingController {
         sessionInFront.set(true)
         escKey?.register()
         returnWanted = false
+        self.enterAfter = enterAfter
         justTyped = nil
-        // Not for a sign-in, which presses Enter itself: that press would be taken as well.
+        // Not for text that presses Enter itself partway (a command line): that press would be taken as well.
         if !plan.pressesEnter { returnKeys.forEach { $0.register() } }
         state.typing = true
         SpeedyShared.log.notice("typing started")   // no lengths: the clipboard is often a password
@@ -731,19 +739,35 @@ final class RemoteTypingController {
     /// The tech's own Return, after the text it belongs to, if the keyboard is still where the text went.
     private func pressReturn(_ focus: FocusProbe) {
         guard !cancelled.get(), NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid, focus.stillFocused() else {
-            Toast.show("Return was not pressed: the session is no longer in front", seconds: 2.5)
+            Toast.show("Enter was not pressed: the window it was typed into is no longer in front", seconds: 2.5)
             return
         }
         TextTyper.postKey(CGKeyCode(kVK_Return), source: TextTyper.makeSource())
         SpeedyShared.log.notice("typing: Return pressed after the text")
     }
 
+    /// Return a tenth of a second after the last key (`PasswordEnter.delay`), so the remote has all of the text first.
+    private func pressReturnSoon(_ focus: FocusProbe) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: PasswordEnter.delay)
+            guard let self else { return }
+            // Something started meanwhile has the keyboard now (the 1Password panel would take this Enter as a pick).
+            if self.typing || self.pickInFlight || self.picker.isOpen {
+                SpeedyShared.log.notice("typing: Return not pressed, something else started")
+                return
+            }
+            self.pressReturn(focus)
+        }
+    }
+
     private func finish(released: Bool, posted: Int, total: Int, focus: FocusProbe) {
         returnKeys.forEach { $0.unregister() }   // before Return is pressed below, or it would be taken too
-        let wanted = returnWanted
+        // The tech's Return during the typing and an Enter the pick asked for are one and the same press.
+        let wanted = returnWanted || enterAfter
         returnWanted = false
+        enterAfter = false
         if released, posted == total {
-            if wanted { pressReturn(focus) } else { justTyped = (focus, Date()) }
+            if wanted { pressReturnSoon(focus) } else { justTyped = (focus, Date()) }
         }
         typing = false
         localRun = false
@@ -755,7 +779,7 @@ final class RemoteTypingController {
         if !released {
             Toast.show("Let go of the keys, then press \(retryLabel) again", seconds: 3)
         } else if posted < total {
-            Toast.show(wanted ? "Typing stopped partway. Return was not pressed" : "Typing stopped partway", seconds: 2.5)
+            Toast.show(wanted ? "Typing stopped partway. Enter was not pressed" : "Typing stopped partway", seconds: 2.5)
         }
     }
 }

@@ -665,6 +665,18 @@ if CommandLine.arguments.contains("--selftest") {
     expect("Shift let go in a hold this Mac took back", [KeyEventTap.stillHeld([.shift], physical: SessionKeyRouter.command), KeyEventTap.stillHeld([.shift, .alt], physical: SessionKeyRouter.command | SessionKeyRouter.shift)]
         .map { $0.sorted().map(\.rawValue).joined(separator: "+") }.joined(separator: "|"), "|shift")
     expect("credentials box typing", [typedInto(.auto), typedInto(.userAndPassword), typedInto(.passwordOnly)].joined(separator: " "), #""u\tp" "u\tp" refused"#)
+    // Enter after a typed password: never / only when picked with Return / always; a Windows sign-in always, after the text.
+    func enterAfter(_ kind: PickKind, _ prompt: WindowsPrompt?, byReturn: Bool, _ setting: PasswordEnter) -> String {
+        guard case .text(let t) = kind.text(username: "u", password: "p", prompt: prompt) else { return "refused" }
+        let (text, enter) = PasswordEnter.split(t, prompt: prompt, kind: kind, byReturn: byReturn, setting: setting)
+        return text.debugDescription + (enter == nil ? "" : "+Enter")
+    }
+    expect("Enter after the password", [enterAfter(.passwordOnly, nil, byReturn: true, .never), enterAfter(.passwordOnly, nil, byReturn: true, .afterReturn),
+                                        enterAfter(.passwordOnly, nil, byReturn: false, .afterReturn), enterAfter(.auto, nil, byReturn: false, .always),
+                                        enterAfter(.userOnly, nil, byReturn: true, .always), enterAfter(.userAndPassword, nil, byReturn: true, .afterReturn),
+                                        enterAfter(.auto, .signIn(userBox: true), byReturn: false, .never),
+                                        enterAfter(.userAndPassword, .credentials, byReturn: false, .never)].joined(separator: " "),
+           #""p" "p"+Enter "p" "p"+Enter "u" "u\tp"+Enter ".\\u\tp"+Enter "u\tp""#)
     expect("1Password accounts", OnePassword.accounts(from: Data(#"[{"url":"work.1password.com","email":"tech@example.com","user_uuid":"U","account_uuid":"A1"},{"email":"x"}]"#.utf8)).map { "\($0.id) \($0.address)" }.joined(separator: "|"), "A1 work.1password.com")
     expect("several accounts", [OnePassword.answered(status: 1, error: "found multiple accounts for filter"), OnePassword.classify("[ERROR] multiple accounts found. Use the --account flag").needsSetup].map { $0 ? "y" : "n" }.joined(), "yy")
     expect("the tool reaches 1Password", [OnePassword.answered(status: 0, error: ""), OnePassword.answered(status: 1, error: "[ERROR] account is not signed in"),

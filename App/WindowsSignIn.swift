@@ -199,6 +199,49 @@ enum PickKind: String, Sendable, CaseIterable {
     }
 }
 
+/// Whether Enter is pressed after a 1Password pick has typed its password (Settings, 1Password passwords). A Windows
+/// sign-in or admin prompt in the session always gets its Enter, whatever this says, so it signs straight in.
+enum PasswordEnter: String, CaseIterable, Identifiable, Sendable {
+    /// No Enter (as before this choice existed).
+    case never
+    /// Enter only when the login was picked with Return (or Enter) in the panel; a click, 1–5 or the Password key
+    /// pressed again types it without.
+    case afterReturn
+    case always
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .never: return "Don't press Enter"
+        case .afterReturn: return "Press Enter when I pick with Return"
+        case .always: return "Always press Enter"
+        }
+    }
+
+    static let key = "passwordEnter"
+    static var current: PasswordEnter {
+        get { SpeedyShared.defaults.string(forKey: key).flatMap(PasswordEnter.init(rawValue:)) ?? .never }
+        set { SpeedyShared.defaults.set(newValue.rawValue, forKey: key) }
+    }
+
+    /// How long after the last key of the password Enter is pressed, so the remote has all of it first.
+    static let delay: Duration = .milliseconds(100)
+
+    /// What a pick types, and why Enter follows it (nil: no Enter). `text`: what `PickKind.text` gave for `prompt`;
+    /// `byReturn`: the pick was made with Return in the panel. A Windows sign-in's own Enter is taken off the end of the
+    /// text and pressed after it like any other, so every Enter waits for the whole password. Username alone never gets one.
+    static func split(_ text: String, prompt: WindowsPrompt?, kind: PickKind, byReturn: Bool,
+                      setting: PasswordEnter) -> (text: String, enter: String?) {
+        if prompt != nil, text.hasSuffix("\n") { return (String(text.dropLast()), "Windows sign-in") }
+        guard kind != .userOnly else { return (text, nil) }
+        switch setting {
+        case .never: return (text, nil)
+        case .afterReturn: return (text, byReturn ? "picked with Return" : nil)
+        case .always: return (text, "always")
+        }
+    }
+}
+
 /// What a row of the 1Password panel shows, left to right: three buttons and the login's own details ("info").
 /// The tech can move them about (right-click a button, or Settings).
 enum PanelSlot: String, CaseIterable, Sendable {

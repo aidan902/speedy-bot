@@ -539,8 +539,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     private var returnPending = false
     /// The app the pick is typed into (the session, or the browser).
     private var target: NSRunningApplication?
-    /// What a pick does: (item, with username).
-    private var onPick: ((OnePassword.Item, PickKind) -> Void)?
+    /// What a pick does: (item, which button, picked with Return).
+    private var onPick: ((OnePassword.Item, PickKind, Bool) -> Void)?
 
     /// The search is up. It can hold the keyboard while ScreenConnect (or the browser) stays the app in front, so
     /// nothing that checks the front app can tell where typed keys go meanwhile.
@@ -555,7 +555,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// `preferred`: the login picked last time on this machine, and the note saying so.
     func show(place: String, session: String, over: NSRect? = nil, target: NSRunningApplication? = nil,
               preferred: (id: String, note: String)? = nil,
-              reading: @escaping @Sendable () async -> PageReading, onPick: @escaping (OnePassword.Item, PickKind) -> Void) {
+              reading: @escaping @Sendable () async -> PageReading, onPick: @escaping (OnePassword.Item, PickKind, Bool) -> Void) {
         close()
         self.target = target
         let model = Model(place: place)
@@ -569,7 +569,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// Shows the panel for `model` beside the window at `over`, with the keyboard handling.
     func present(_ model: Model, over: NSRect?) {
         self.model = model
-        let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind) },
+        let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind, byReturn: false) },
                                       takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() },
                                       setUp: { [weak self] in self?.close(); self?.onSetUp?() })
         // A key press from the keypad is not a click in Speedy Bot, so macOS will not bring Speedy Bot to the front
@@ -630,7 +630,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 let index = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4][Int(event.keyCode)]!
                 guard index < model.top.count, !event.isARepeat, !self.returnPending else { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
-                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { model.top.indices.contains(index) ? model.top[index] : nil }
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, byReturn: false) { model.top.indices.contains(index) ? model.top[index] : nil }
                 return nil
             case 125, 126:                       // down, up
                 let list = model.shown
@@ -643,7 +643,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 // Repeats of a held Return, and a second press while one is pending, are swallowed here.
                 if event.isARepeat || self.returnPending { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
-                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { Self.chosen(model) }
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, byReturn: true) { Self.chosen(model) }
                 return nil
             default: return event
             }
@@ -775,7 +775,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
 
     /// Picks once `key` is up: the panel keeps the keyboard until then, since the session stays the app in front and
     /// would otherwise get the held key's repeats once the panel closed. A click on a row lands meanwhile.
-    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, choose: @escaping @MainActor () -> OnePassword.Item?) {
+    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, byReturn: Bool,
+                                  choose: @escaping @MainActor () -> OnePassword.Item?) {
         returnPending = true
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
@@ -786,7 +787,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             guard self.model === model else { return }
             self.returnPending = false
             if let item = choose() {
-                self.pick(item, kind)
+                self.pick(item, kind, byReturn: byReturn)
             } else {
                 NSSound.beep()   // nothing chosen yet
             }
@@ -797,7 +798,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// False when nothing is chosen yet.
     func pickChosen() -> Bool {
         guard let model, let item = Self.chosen(model) else { return false }
-        pick(item, .auto)
+        pick(item, .auto, byReturn: false)
         return true
     }
 
@@ -810,10 +811,10 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         }
     }
 
-    private func pick(_ item: OnePassword.Item, _ kind: PickKind) {
+    private func pick(_ item: OnePassword.Item, _ kind: PickKind, byReturn: Bool) {
         let onPick = self.onPick
         close()
-        onPick?(item, kind)
+        onPick?(item, kind, byReturn)
     }
 
     func close() {
@@ -838,6 +839,15 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
 }
 
 private struct PasswordPickerView: View {
+    /// The footer's word on Enter after the password, as chosen in Settings (nothing when it is never pressed).
+    static var enterNote: String {
+        switch PasswordEnter.current {
+        case .never: return ""
+        case .afterReturn: return "Return also presses Enter after the password.  "
+        case .always: return "Enter is pressed after the password.  "
+        }
+    }
+
     @ObservedObject var model: PasswordPicker.Model
     let pick: (OnePassword.Item, PickKind) -> Void
     let takeKeyboard: () -> Void
@@ -930,7 +940,7 @@ private struct PasswordPickerView: View {
                     }
                 }
             }
-            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ⌥ adds the username.  Esc closes.")
+            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ⌥ adds the username.  \(Self.enterNote)Esc closes.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
