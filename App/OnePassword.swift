@@ -467,6 +467,15 @@ private final class OnceFlag: @unchecked Sendable {
     func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
 }
 
+/// macOS 14 and later offer AutoFill in any plain text box (a code just texted to you, saved passwords) in a popup
+/// over it that takes Return and the arrows: Return then filled the code into the search and typed nothing. A box
+/// with a stated kind of content gets no AutoFill at all; a web address is a kind there is nothing to fill for.
+private struct NoAutoFill: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14.0, *) { content.textContentType(.URL) } else { content }
+    }
+}
+
 /// A click on the box works the first time, even while the keyboard is elsewhere (no click just to wake it up).
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -869,6 +878,7 @@ private struct PasswordPickerView: View {
                     Image(systemName: "magnifyingglass").font(.system(size: 16)).foregroundStyle(.secondary)
                     TextField("Search in 1Password", text: $model.query)
                         .textFieldStyle(.plain).font(.system(size: 17))
+                        .modifier(NoAutoFill())
                         .focused($searchFocused)
                         .onChange(of: model.query) { _ in
                             // Typing a search highlights its first result; clearing it highlights nothing.
