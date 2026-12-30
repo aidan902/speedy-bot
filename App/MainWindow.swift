@@ -284,7 +284,7 @@ struct MainView: View {
                 }
             }
             PriorityRow(title: "", items: state.passwordSlots, name: \.title) { state.movePasswordSlot($0, by: -1) }
-            Text("Click an arrow to move the item to its right one place left. In the panel, right-click a button and choose Move Left or Move Right.")
+            Text("Click an arrow to move the item to its right one place left. In the panel, right-click a button and choose Move Left or Move Right. Return in the panel presses the first button, now \(PanelSlot.returnKind(in: state.passwordSlots).title).")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -294,7 +294,7 @@ struct MainView: View {
         let signIn = "Windows sign-in screens and admin prompts always get Enter, so they sign straight in."
         switch state.passwordEnter {
         case .never: return signIn
-        case .afterReturn: return "Return in the panel types the password, then Enter. A click, 1–5 or \(state.passwordShortcutLabel) again types it without. " + signIn
+        case .afterReturn: return "Return in the panel types with the row's first button, then Enter (none after Username alone). A click, 1–5 or \(state.passwordShortcutLabel) again types it without. " + signIn
         case .always: return "Enter is pressed a tenth of a second after the password's last key. Username alone never gets one."
         }
     }
