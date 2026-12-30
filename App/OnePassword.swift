@@ -382,22 +382,38 @@ enum OnePassword {
     static func pageHosts(in lines: [SessionProbe.Line]) -> [String] {
         var found: [(host: String, whole: Bool, top: Double)] = []
         for line in lines {
-            let text = line.text as NSString
-            for m in addressPattern.matches(in: line.text, range: NSRange(location: 0, length: text.length)) {
-                let token = text.substring(with: m.range)
-                guard let host = host(of: token) else { continue }
-                let hasScheme = m.range(at: 1).location != NSNotFound, hasPath = m.range(at: 3).location != NSNotFound
-                if !hasScheme, !hasPath, IPv4(host) == nil, let last = host.split(separator: ".").last, fileEndings.contains(String(last)) { continue }
-                if host.allSatisfy({ $0.isNumber || $0 == "." }), IPv4(host) == nil { continue }   // "2.42.0": a version, not a site
-                // An address bar shows the address alone (maybe with "Not secure" or a lock read as a letter or two).
-                let rest = text.replacingCharacters(in: m.range, with: "").lowercased().replacingOccurrences(of: "not secure", with: "")
-                let whole = rest.filter { $0.isLetter || $0.isNumber }.count <= 2
-                found.append((host, whole, line.top))
-            }
+            for site in sites(in: line.text) { found.append((site.host, site.whole, line.top)) }
         }
         var seen = Set<String>()
         return found.sorted { ($0.whole ? 0 : 1, $0.top) < ($1.whole ? 0 : 1, $1.top) }
             .map(\.host).filter { seen.insert($0).inserted }.prefix(4).map { $0 }
+    }
+
+    /// The sites named in one line of text read off a screen. `whole`: the line is nothing but the address, as an
+    /// address bar shows it (maybe with "Not secure" or a lock read as a letter or two).
+    static func sites(in line: String) -> [(host: String, whole: Bool)] {
+        let text = line as NSString
+        var found: [(host: String, whole: Bool)] = []
+        for m in addressPattern.matches(in: line, range: NSRange(location: 0, length: text.length)) {
+            let token = text.substring(with: m.range)
+            guard let host = host(of: token) else { continue }
+            let hasScheme = m.range(at: 1).location != NSNotFound, hasPath = m.range(at: 3).location != NSNotFound
+            if !hasScheme, !hasPath, IPv4(host) == nil, let last = host.split(separator: ".").last, fileEndings.contains(String(last)) { continue }
+            if host.allSatisfy({ $0.isNumber || $0 == "." }), IPv4(host) == nil { continue }   // "2.42.0": a version, not a site
+            let rest = text.replacingCharacters(in: m.range, with: "").lowercased().replacingOccurrences(of: "not secure", with: "")
+            found.append((host, rest.filter { $0.isLetter || $0.isNumber }.count <= 2))
+        }
+        return found
+    }
+
+    /// Where the remote browser's address bar is, as bands down the window (0 = top, 1 = bottom): each line that is
+    /// nothing but an address, with room above and below it for the bar drawn around the text.
+    static func addressBarBands(in lines: [SessionProbe.Line]) -> [ClosedRange<Double>] {
+        lines.compactMap { line in
+            guard sites(in: line.text).contains(where: \.whole) else { return nil }
+            let room = max(line.height, 0.012)
+            return (line.top - room)...(line.top + line.height + room)
+        }
     }
 
     /// The sites in a ScreenConnect session window, read off the screen (Screen Recording permission). [] when it
@@ -458,6 +474,14 @@ enum OnePassword {
         }
         return (document, false)
     }
+}
+
+/// How a login was picked in the 1Password panel.
+struct PickHow: Sendable, Equatable {
+    /// With Return (or Enter), for "Press Enter when I pick with Return".
+    var byReturn: Bool
+    /// With ⇧ held: type once the tech has clicked the box in the session (`SessionClick`), never followed by Enter.
+    var onClick: Bool
 }
 
 /// True for the first caller only (whichever of two racing tasks gets there first).
@@ -549,8 +573,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     private var returnPending = false
     /// The app the pick is typed into (the session, or the browser).
     private var target: NSRunningApplication?
-    /// What a pick does: (item, which button, picked with Return).
-    private var onPick: ((OnePassword.Item, PickKind, Bool) -> Void)?
+    /// What a pick does: (item, which button, how it was picked).
+    private var onPick: ((OnePassword.Item, PickKind, PickHow) -> Void)?
 
     /// The search is up. It can hold the keyboard while ScreenConnect (or the browser) stays the app in front, so
     /// nothing that checks the front app can tell where typed keys go meanwhile.
@@ -565,7 +589,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// `preferred`: the login picked last time on this machine, and the note saying so.
     func show(place: String, session: String, over: NSRect? = nil, target: NSRunningApplication? = nil,
               preferred: (id: String, note: String)? = nil,
-              reading: @escaping @Sendable () async -> PageReading, onPick: @escaping (OnePassword.Item, PickKind, Bool) -> Void) {
+              reading: @escaping @Sendable () async -> PageReading, onPick: @escaping (OnePassword.Item, PickKind, PickHow) -> Void) {
         close()
         self.target = target
         let model = Model(place: place)
@@ -579,7 +603,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// Shows the panel for `model` beside the window at `over`, with the keyboard handling.
     func present(_ model: Model, over: NSRect?) {
         self.model = model
-        let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind, byReturn: false) },
+        let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind, how: PickHow(byReturn: false, onClick: NSEvent.modifierFlags.contains(.shift))) },
                                       takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() },
                                       setUp: { [weak self] in self?.close(); self?.onSetUp?() })
         // A key press from the keypad is not a click in Speedy Bot, so macOS will not bring Speedy Bot to the front
@@ -641,7 +665,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 let index = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4][Int(event.keyCode)]!
                 guard index < model.top.count, !event.isARepeat, !self.returnPending else { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
-                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, byReturn: false) { model.top.indices.contains(index) ? model.top[index] : nil }
+                let how = PickHow(byReturn: false, onClick: event.modifierFlags.contains(.shift))
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, how: how) { model.top.indices.contains(index) ? model.top[index] : nil }
                 return nil
             case 125, 126:                       // down, up
                 let list = model.shown
@@ -654,7 +679,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 // Repeats of a held Return, and a second press while one is pending, are swallowed here.
                 if event.isARepeat || self.returnPending { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : PanelSlot.returnKind(in: model.slots)
-                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, byReturn: true) { Self.chosen(model) }
+                let how = PickHow(byReturn: true, onClick: event.modifierFlags.contains(.shift))
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, how: how) { Self.chosen(model) }
                 return nil
             default: return event
             }
@@ -786,7 +812,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
 
     /// Picks once `key` is up: the panel keeps the keyboard until then, since the session stays the app in front and
     /// would otherwise get the held key's repeats once the panel closed. A click on a row lands meanwhile.
-    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, byReturn: Bool,
+    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, how: PickHow,
                                   choose: @escaping @MainActor () -> OnePassword.Item?) {
         returnPending = true
         Task { @MainActor in
@@ -798,7 +824,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             guard self.model === model else { return }
             self.returnPending = false
             if let item = choose() {
-                self.pick(item, kind, byReturn: byReturn)
+                self.pick(item, kind, how: how)
             } else {
                 NSSound.beep()   // nothing chosen yet
             }
@@ -809,7 +835,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// False when nothing is chosen yet.
     func pickChosen() -> Bool {
         guard let model, let item = Self.chosen(model) else { return false }
-        pick(item, .auto, byReturn: false)
+        pick(item, .auto, how: PickHow(byReturn: false, onClick: false))
         return true
     }
 
@@ -822,10 +848,10 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         }
     }
 
-    private func pick(_ item: OnePassword.Item, _ kind: PickKind, byReturn: Bool) {
+    private func pick(_ item: OnePassword.Item, _ kind: PickKind, how: PickHow) {
         let onPick = self.onPick
         close()
-        onPick?(item, kind, byReturn)
+        onPick?(item, kind, how)
     }
 
     func close() {
@@ -952,7 +978,7 @@ private struct PasswordPickerView: View {
                     }
                 }
             }
-            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ↑↓ then Return: \(PanelSlot.returnKind(in: model.slots).title).  ⌥ adds the username.  \(Self.enterNote)Esc closes.")
+            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ↑↓ then Return: \(PanelSlot.returnKind(in: model.slots).title).  ⌥ adds the username.  ⇧ waits for you to click the box in the session.  \(Self.enterNote)Esc closes.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
