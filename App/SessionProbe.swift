@@ -62,6 +62,8 @@ enum SessionProbe {
     struct Line: Sendable {
         let text: String
         let top: Double
+        /// How tall the text is, as a share of the window's height (0 when not known).
+        var height: Double = 0
     }
 
     /// Reads the text shown in a window off the screen (Screen Recording permission). Nil when the capture
@@ -91,7 +93,7 @@ enum SessionProbe {
                 request.usesLanguageCorrection = false   // addresses are not words
                 do { try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request]) } catch { cont.resume(returning: nil); return }
                 let lines = (request.results ?? []).compactMap { o in
-                    o.topCandidates(1).first.map { Line(text: $0.string, top: Double(1 - o.boundingBox.maxY)) }
+                    o.topCandidates(1).first.map { Line(text: $0.string, top: Double(1 - o.boundingBox.maxY), height: Double(o.boundingBox.height)) }
                 }
                 SpeedyShared.log.notice("screen text: capture \(Int(captured.timeIntervalSince(started) * 1000)) ms (\(cg.width)x\(cg.height)), recognition \(Int(Date().timeIntervalSince(captured) * 1000)) ms, \(lines.count) lines")
                 cont.resume(returning: lines)

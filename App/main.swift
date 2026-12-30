@@ -677,6 +677,19 @@ if CommandLine.arguments.contains("--selftest") {
                                         enterAfter(.auto, .signIn(userBox: true), byReturn: false, .never),
                                         enterAfter(.userAndPassword, .credentials, byReturn: false, .never)].joined(separator: " "),
            #""p" "p"+Enter "p" "p"+Enter "u" "u\tp"+Enter ".\\u\tp"+Enter "u\tp""#)
+    // ⇧ while picking: the password waits for a click on the session's remote screen, never on the address bar.
+    let readLines = [SessionProbe.Line(text: "https://portal.example.com/login", top: 0.10, height: 0.015),
+                     SessionProbe.Line(text: "Sign in to Example Portal", top: 0.30, height: 0.02),
+                     SessionProbe.Line(text: "Forgot your password? Visit help.example.com/reset for help", top: 0.60, height: 0.02)]
+    let bar = OnePassword.addressBarBands(in: readLines)
+    expect("address bar found", [0.105, 0.30, 0.60, 0.20].map { y in bar.contains { $0.contains(y) } ? "y" : "n" }.joined(), "ynnn")
+    let frame = CGRect(x: 100, y: 100, width: 1000, height: 1000)
+    func clickRule(_ y: Double, front: CGWindowID = 7, role: String? = "AXWindow") -> String {
+        SessionClick.refusal(point: CGPoint(x: 500, y: 100 + y * 1000), under: (id: front, bounds: frame), windowID: 7, role: role, addressBar: bar)
+            .map { $0.contains("address") ? "bar" : $0.contains("toolbar") ? "toolbar" : "outside" } ?? "ok"
+    }
+    expect("which clicks count", [clickRule(0.5), clickRule(0.105), clickRule(0.03, role: "AXToolbar"), clickRule(0.5, front: 9), clickRule(0.5, role: nil)].joined(separator: " "),
+           "ok bar toolbar outside toolbar")
     expect("1Password accounts", OnePassword.accounts(from: Data(#"[{"url":"work.1password.com","email":"tech@example.com","user_uuid":"U","account_uuid":"A1"},{"email":"x"}]"#.utf8)).map { "\($0.id) \($0.address)" }.joined(separator: "|"), "A1 work.1password.com")
     expect("several accounts", [OnePassword.answered(status: 1, error: "found multiple accounts for filter"), OnePassword.classify("[ERROR] multiple accounts found. Use the --account flag").needsSetup].map { $0 ? "y" : "n" }.joined(), "yy")
     expect("the tool reaches 1Password", [OnePassword.answered(status: 0, error: ""), OnePassword.answered(status: 1, error: "[ERROR] account is not signed in"),

@@ -513,8 +513,8 @@ final class RemoteTypingController {
             SpeedyShared.log.notice("1Password: remote page read as \(hosts.first ?? "no site", privacy: .private)")
             if let prompt { SpeedyShared.log.notice("1Password: Windows screen \(String(describing: prompt), privacy: .public)") }
             return PageReading(hosts: hosts, windowsNote: prompt?.note)
-        }) { [weak self] item, kind, byReturn in
-            self?.typePick(item, kind: kind, byReturn: byReturn, target: target)
+        }) { [weak self] item, kind, how in
+            self?.typePick(item, kind: kind, how: how, target: target)
         }
     }
 
@@ -550,14 +550,15 @@ final class RemoteTypingController {
             SpeedyShared.log.notice("1Password: picker opened over a browser page on \(host, privacy: .public)")
             let target = PasswordTarget(app: front, window: window, focus: focus.probe, name: "The browser", pageHost: host)
             self.picker.show(place: "\(host) on this Mac", session: "", over: window.map(Self.appKitFrame), target: front,
-                             reading: { PageReading(hosts: [host], windowsNote: nil) }) { [weak self] item, kind, byReturn in
-                self?.typePick(item, kind: kind, byReturn: byReturn, target: target)
+                             reading: { PageReading(hosts: [host], windowsNote: nil) }) { [weak self] item, kind, how in
+                // On this Mac the keyboard's place is read before typing (a field on the page), so ⇧ has nothing to add.
+                self?.typePick(item, kind: kind, how: PickHow(byReturn: how.byReturn, onClick: false), target: target)
             }
         }
     }
 
-    /// `byReturn`: the login was picked with Return in the panel (for "Press Enter when I pick with Return").
-    private func typePick(_ item: OnePassword.Item, kind: PickKind, byReturn: Bool, target: PasswordTarget) {
+    /// `how`: picked with Return (for "Press Enter when I pick with Return"), or with ⇧ (wait for a click in the session).
+    private func typePick(_ item: OnePassword.Item, kind: PickKind, how: PickHow, target: PasswordTarget) {
         // From the pick on, Esc stops it (and is not passed on to the remote), as does switching Speedy Bot off.
         pickInFlight = true
         localRun = target.pageHost != nil
@@ -614,6 +615,26 @@ final class RemoteTypingController {
                 stop("\(target.name) did not come back to the front. Nothing was typed")
                 return
             }
+            // ⇧: the remote PC may have no box active (its cursor not blinking). Wait for the tech to click the box, then
+            // type where that click put the keyboard.
+            if how.onClick, target.pageHost == nil, let windowID = target.windowID {
+                let lines = await target.screen?.value ?? []
+                Toast.show("Click the box in the session to type the password there", seconds: 5)
+                SpeedyShared.log.notice("1Password: waiting for a click in the session")
+                let outcome = await SessionClick.next(windowID: windowID, pid: pid, seconds: 5,
+                                                      addressBar: OnePassword.addressBarBands(in: lines), stopped: { stoppedByTech() })
+                if case .cancelled(let why) = outcome {
+                    SpeedyShared.log.notice("1Password: click wait ended: \(why, privacy: .public)")
+                    stop("\(why). Nothing was typed")
+                    return
+                }
+                SpeedyShared.log.notice("1Password: clicked in the session")
+                if stoppedByTech() { stop("Stopped. Nothing was typed"); return }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, target.focus.stillFocused() else {
+                    stop("\(target.name) is no longer in front. Nothing was typed")
+                    return
+                }
+            }
             // On this Mac: still the same site, and the keyboard on the page (a redirect or a click elsewhere meanwhile
             // must not get the password).
             if let expected = target.pageHost {
@@ -668,10 +689,12 @@ final class RemoteTypingController {
             case .text(let t): typed = t
             }
             // Enter after the password, a moment after its last key: a Windows sign-in's own, or as chosen in Settings.
-            let (text, enter) = PasswordEnter.split(typed, prompt: prompt, kind: kind, byReturn: byReturn, setting: PasswordEnter.current)
-            let how = " (\(kind.rawValue)\(prompt.map { ", Windows \(String(describing: $0))" } ?? "")\(enter.map { ", then Enter: \($0)" } ?? ""))"
+            // After a click (⇧), never: that click may not have been on the password box.
+            let (text, asked) = PasswordEnter.split(typed, prompt: prompt, kind: kind, byReturn: how.byReturn, setting: PasswordEnter.current)
+            let enter = how.onClick ? nil : asked
+            let note = " (\(kind.rawValue)\(prompt.map { ", Windows \(String(describing: $0))" } ?? "")\(how.onClick ? ", after a click" : "")\(enter.map { ", then Enter: \($0)" } ?? ""))"
             guard !self.typing, let (plan, options) = self.typingPlan(text, secret: true), !plan.keys.isEmpty else { stop(nil); return }
-            SpeedyShared.log.notice("1Password: typing a pick into \(target.pageHost == nil ? "the session" : "the browser", privacy: .public)\(how, privacy: .public)")
+            SpeedyShared.log.notice("1Password: typing a pick into \(target.pageHost == nil ? "the session" : "the browser", privacy: .public)\(note, privacy: .public)")
             self.pickInFlight = false
             self.start(plan: plan, options: options, focus: target.focus, releaseKey: CGKeyCode(kVK_Return), retry: "Password", enterAfter: enter != nil)
         }
