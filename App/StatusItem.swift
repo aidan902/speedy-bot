@@ -82,6 +82,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(action(state.accessibilityGranted ? "Set Up Permissions…" : "Grant Accessibility Permission…", #selector(setup)))
+        if state.remoteTyping { menu.addItem(action("Set Up 1Password…", #selector(setUpOnePassword))) }
         menu.addItem(action("Check for Updates…", #selector(checkUpdates)))
         menu.addItem(action("Open Speedy Bot…", #selector(open)))
         menu.addItem(action("Multi Ping…", #selector(multiPing)))
@@ -162,6 +163,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func password() { state.keyAction(.password) }
     @objc private func openDocs() { state.openDocsFolder() }
     @objc private func setup() { state.showSetup?() }
+    @objc private func setUpOnePassword() { state.showOnePasswordSetup?() }
     @objc private func checkUpdates() { state.showWindow?(); state.updater.check(userAsked: true) }
     @objc private func open() { state.showWindow?() }
     @objc private func multiPing() { state.page = .multiPing; state.showWindow?() }

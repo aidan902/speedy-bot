@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
     private var window: MainWindowController?
     private var setup: SetupWindowController?
+    private var onePasswordSetup: OnePasswordSetupWindowController?
     private var observers: [DarwinObserver] = []
     private var isSecondCopy = false
     /// speedybot:// links that arrived before the app had finished starting (a link that launched it).
@@ -89,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
         state.showWindow = { [weak window] in window?.show() }
         state.showSetup = { [weak self] in self?.showSetup(askImmediately: false) }
+        state.showOnePasswordSetup = { [weak self] in self?.setUpOnePassword(nil) }
         statusItem = StatusItemController(state: state)
         observers = [
             DarwinObserver(name: SpeedyShared.changedNotification) { [weak self] in self?.state.reloadFromStore() },
@@ -141,7 +143,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func setUpPermissions(_ sender: Any?) { showSetup(askImmediately: false) }
 
+    @objc func setUpOnePassword(_ sender: Any?) {
+        let controller = onePasswordSetup ?? OnePasswordSetupWindowController(state: state)
+        onePasswordSetup = controller
+        controller.show()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Back from 1Password or the installer to the steps, not to the main window over them.
+        if let steps = onePasswordSetup, steps.isOpen { steps.show(); return false }
         window?.show()
         return true
     }
@@ -227,6 +237,7 @@ if CommandLine.arguments.contains("--selftest") {
     expect("link case", link("SPEEDYBOT://Auto"), "auto")
     expect("link alias", link("speedybot://disable"), "off")
     expect("link multiping", link("speedybot://multiping"), "multiping")
+    expect("link 1password setup", [link("speedybot://setup-1password"), link("speedybot://1password")].joined(separator: " "), "setup-1password setup-1password")
     expect("link bare", link("speedybot://"), "start")
     expect("link unknown", link("speedybot://typeit"), "nil")
     expect("link other scheme", link("https://toggle"), "nil")
@@ -607,6 +618,71 @@ if CommandLine.arguments.contains("--selftest") {
     expect("uac", windows(["User Account Control", "Do you want to allow this app to make changes to your device?", "User name", "Password", "Yes", "No"]), "adminPrompt(userBox: true)")
     expect("pin", windows(["PIN", "I forgot my PIN", "Sign-in options"]), "pin")
     expect("web login is not Windows", windows(["Sign In", "Email Address", "Password", "Continue"]), "nil")
+    // A PC that is already logged in: no Enter by itself on a page or a program's window that only sounds like a sign-in.
+    func desktop(_ texts: [String], _ corner: [String]) -> String {
+        let lines = texts.enumerated().map { line($0.element, Double($0.offset) / 10) } + corner.map { line($0, 0.97) }
+        return WindowsPrompt.read(lines).map { String(describing: $0) } ?? "nil"
+    }
+    let page = ["Sign in to your account", "User name", "Password", "Reset password"]
+    expect("page on a logged-in PC", [desktop(page, ["3:40 PM", "12/17/2026"]), desktop(page, ["Search"]), desktop(page, ["3:40 PM 12/17/2026"]), desktop(page + ["Recycle Bin"], [])].joined(separator: " "), "nil nil nil nil")
+    expect("no lock screen over a desktop", desktop(["3:40", "Wednesday, November 25"], ["3:40 PM"]), "nil")
+    expect("PIN and Ctrl+Alt+Delete over a desktop", [desktop(["Windows Security", "PIN", "I forgot my PIN", "OK"], ["3:40 PM"]), desktop(["Press Ctrl+Alt+Delete to unlock."], ["3:40 PM", "12/17/2026"])].joined(separator: " "), "pin ctrlAltDel")
+    expect("another PC inside a Remote Desktop window", [desktop(["SERVER01 - Remote Desktop Connection", "3:40", "Thursday, December 17"], ["3:40 PM"]),
+                                                         desktop(["SERVER01 - Remote Desktop Connection", "Administrator", "Password", "Sign-in options"], ["3:40 PM"])].joined(separator: " "), "lockScreen signIn(userBox: false)")
+    expect("taskbar clocks", [["15:40", "2026-12-17"], ["3:40", "12/17"], ["15:40", "17.12.2026"]].map { desktop(["Thursday, December 17"], $0) }.joined(separator: " "), "nil nil nil")
+    expect("Microsoft's page is not Windows", windows(["Sign in to your account", "Enter password", "Password", "Forgot my password"]), "nil")
+    expect("credentials box", desktop(["Windows Security", "Enter network credentials", "User name", "Password", "OK"], ["3:40 PM"]), "credentials")
+    func showing(_ texts: [String]) -> String { WindowsPrompt.showing(in: texts.enumerated().map { line($0.element, Double($0.offset) / 12) }).map { String(describing: $0) } ?? "nil" }
+    expect("admin prompt over a browser", showing(["example.com", "User Account Control", "User name", "Password", "Yes"]), "adminPrompt(userBox: true)")
+    expect("a site's sign-in is the site's", showing(["portal.example.com", "Sign in to Portal", "Password", "Reset password"]), "nil")
+    expect("after the wake", [WindowsPrompt.afterWake([line("LocalAdmin", 0.5), line("Password", 0.6)]), WindowsPrompt.afterWake([line("3:40", 0.7)])].map { String(describing: $0) }.joined(separator: " "), "signIn(userBox: false) lockScreen")
+    expect("a Mac on Microsoft's page stays a Mac", RemoteOS.classify([line("Thu Dec 17 1:11 PM", 0.01), line("login.example.com", 0.1), line("Sign in to Contoso", 0.4), line("Password", 0.5)])?.name ?? "nil", "Mac")
+    expect("admin prompt over a desktop", desktop(["User Account Control", "User name", "Password", "Yes"], ["3:40 PM", "12/17/2026"]), "adminPrompt(userBox: true)")
+    expect("sign-in inside a remote desktop window", desktop(["Other user", "User name", "Password", "Sign in to: CORP"], ["3:40 PM", "12/17/2026"]), "signIn(userBox: true)")
+    func typedInto(_ kind: PickKind) -> String {
+        switch kind.text(username: "u", password: "p", prompt: .credentials) { case .text(let t): return t.debugDescription; case .refuse: return "refused" }
+    }
+    // Line breaks in typed text: Shift+Enter, so a message is not sent at its first one; a sign-in keeps its Enter.
+    if let keyMap = LayoutKeyMap.current() {
+        var soft = TypingOptions()
+        soft.softLineBreaks = true
+        let enter = CGKeyCode(kVK_Return)
+        func enters(_ o: TypingOptions) -> String {
+            TextTyper.plan("a\nB\n\nc", keyMap: keyMap, options: o).keys.filter { $0.kind == .key && $0.keyCode == enter }
+                .map { $0.flags.contains(.maskShift) ? "shift" : "plain" }.joined(separator: " ")
+        }
+        expect("line breaks in typed text", enters(soft), "shift shift shift")
+        expect("line breaks in a sign-in or command", enters(TypingOptions()), "plain plain plain")
+        let held = TextTyper.plan("a\nb", keyMap: keyMap, options: soft).keys.map(\.kind)
+        expect("Shift goes down and up around the Enter", held.map { $0 == .shiftDown ? "down" : $0 == .shiftUp ? "up" : "key" }.joined(separator: " "), "key down key up key")
+    }
+    expect("tabs in copied text", [RemoteTypingController.tabsAsSpaces("user\tpw"), RemoteTypingController.tabsAsSpaces("a\tb\nc"), RemoteTypingController.tabsAsSpaces("\tx")].joined(separator: "|"), "user\tpw|a    b\nc|    x")
+    if let keyMap = LayoutKeyMap.current() {
+        var soft = TypingOptions()
+        soft.softLineBreaks = true
+        expect("which plans press Enter themselves", [TextTyper.plan("pw\n", keyMap: keyMap).pressesEnter, TextTyper.plan("a\nb", keyMap: keyMap, options: soft).pressesEnter, TextTyper.plan("pw", keyMap: keyMap).pressesEnter].map { $0 ? "y" : "n" }.joined(), "ynn")
+    }
+    expect("Shift let go in a hold this Mac took back", [KeyEventTap.stillHeld([.shift], physical: SessionKeyRouter.command), KeyEventTap.stillHeld([.shift, .alt], physical: SessionKeyRouter.command | SessionKeyRouter.shift)]
+        .map { $0.sorted().map(\.rawValue).joined(separator: "+") }.joined(separator: "|"), "|shift")
+    expect("credentials box typing", [typedInto(.auto), typedInto(.userAndPassword), typedInto(.passwordOnly)].joined(separator: " "), #""u\tp" "u\tp" refused"#)
+    // Enter after a typed password: never / only when picked with Return / always; a Windows sign-in always, after the text.
+    func enterAfter(_ kind: PickKind, _ prompt: WindowsPrompt?, byReturn: Bool, _ setting: PasswordEnter) -> String {
+        guard case .text(let t) = kind.text(username: "u", password: "p", prompt: prompt) else { return "refused" }
+        let (text, enter) = PasswordEnter.split(t, prompt: prompt, kind: kind, byReturn: byReturn, setting: setting)
+        return text.debugDescription + (enter == nil ? "" : "+Enter")
+    }
+    expect("Enter after the password", [enterAfter(.passwordOnly, nil, byReturn: true, .never), enterAfter(.passwordOnly, nil, byReturn: true, .afterReturn),
+                                        enterAfter(.passwordOnly, nil, byReturn: false, .afterReturn), enterAfter(.auto, nil, byReturn: false, .always),
+                                        enterAfter(.userOnly, nil, byReturn: true, .always), enterAfter(.userAndPassword, nil, byReturn: true, .afterReturn),
+                                        enterAfter(.auto, .signIn(userBox: true), byReturn: false, .never),
+                                        enterAfter(.userAndPassword, .credentials, byReturn: false, .never)].joined(separator: " "),
+           #""p" "p"+Enter "p" "p"+Enter "u" "u\tp"+Enter ".\\u\tp"+Enter "u\tp""#)
+    expect("1Password accounts", OnePassword.accounts(from: Data(#"[{"url":"work.1password.com","email":"tech@example.com","user_uuid":"U","account_uuid":"A1"},{"email":"x"}]"#.utf8)).map { "\($0.id) \($0.address)" }.joined(separator: "|"), "A1 work.1password.com")
+    expect("several accounts", [OnePassword.answered(status: 1, error: "found multiple accounts for filter"), OnePassword.classify("[ERROR] multiple accounts found. Use the --account flag").needsSetup].map { $0 ? "y" : "n" }.joined(), "yy")
+    expect("the tool reaches 1Password", [OnePassword.answered(status: 0, error: ""), OnePassword.answered(status: 1, error: "[ERROR] account is not signed in"),
+                                          OnePassword.answered(status: 1, error: "[ERROR] no account found for filter")].map { $0 ? "y" : "n" }.joined(), "yyn")
+    expect("setup line", [OnePasswordSetup.summary(app: false, tool: false, worked: true), OnePasswordSetup.summary(app: true, tool: false, worked: true),
+                          OnePasswordSetup.summary(app: true, tool: true, worked: true)].map { $0.hasPrefix("Not set up") ? "no" : "yes" }.joined(separator: " "), "no no yes")
     expect("local account", [WindowsPrompt.localAccount("LocalAdmin"), WindowsPrompt.localAccount("CORP\\jsmith"), WindowsPrompt.localAccount("a@b.com")].joined(separator: " "), ".\\LocalAdmin CORP\\jsmith a@b.com")
     expect("sign straight in", String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "LocalAdmin", password: "pw")), String(describing: WindowsPrompt.Typing.text(".\\LocalAdmin\tpw\n")))
     expect("no user name, no typing", String(String(describing: WindowsPrompt.signIn(userBox: true).typing(username: "", password: "pw")).hasPrefix("refuse")), "true")
@@ -944,6 +1020,19 @@ if CommandLine.arguments.contains("--browser-probe") {
     exit(0)
 }
 
+// `--set-1password-account ID`: the 1Password account Speedy Bot uses when the Mac has several (an id from
+// `op account list`). For scripts/setup-1password.sh; prints what it did and exits.
+if let i = CommandLine.arguments.firstIndex(of: "--set-1password-account") {
+    let id = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : ""
+    guard (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+        print("usage: --set-1password-account ACCOUNT_ID   (the account_uuid from: op account list --format json)")
+        exit(2)
+    }
+    OnePassword.chosenAccount = id
+    print("Speedy Bot will use 1Password account \(id)")
+    exit(0)
+}
+
 // `--check-1password`: can `op` reach the 1Password app when Speedy Bot starts it? Start this copy through
 // LaunchServices (open -n -a "Speedy Bot" --args --check-1password) so macOS counts it as Speedy Bot, as it does the
 // running app; the answer is printed and logged ("check-1password:").
@@ -962,7 +1051,7 @@ if CommandLine.arguments.contains("--check-1password") {
             let started = Date()
             let lines = await SessionProbe.screenLines(windowID: w.windowID) ?? []
             let hosts = OnePassword.pageHosts(in: lines)
-            let windows = hosts.isEmpty ? WindowsPrompt.read(lines).map { "Windows: \($0.note)" } ?? "no site or Windows sign-in read" : hosts.joined(separator: ", ")
+            let windows = WindowsPrompt.showing(in: lines).map { "Windows: \($0.note)" } ?? (hosts.isEmpty ? "no site or Windows sign-in read" : hosts.joined(separator: ", "))
             let remembered = PickMemory.machine(fromTitle: w.title).flatMap(PickMemory.recall(machine:)).map { "; remembered: \($0.note)" } ?? ""
             let reads = RemoteOS.classify(lines).map { "reads as \($0.name)" } ?? "OS not recognised"
             found.all.append("session \"\(w.title)\": \(windows); \(reads)\(remembered) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
@@ -1223,6 +1312,32 @@ if CommandLine.arguments.contains("--restore-screenshot-settings") {
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), CommandLine.arguments.count > i + 1 {
     diagnosticRun()
     let host = NSHostingView(rootView: SetupView(state: AppState(), status: SetupStatus(), onDone: {}).background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    var ok = false
+    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+        host.cacheDisplay(in: host.bounds, to: rep)
+        ok = (try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))) != nil
+    }
+    exit(ok ? 0 : 1)
+}
+
+// `--snapshot-1password <file.png> [new|setting|accounts|failed|ready]`: the same for the 1Password setup steps, with made-up answers.
+if let i = CommandLine.arguments.firstIndex(of: "--snapshot-1password"), CommandLine.arguments.count > i + 1 {
+    diagnosticRun()
+    let stage = CommandLine.arguments.count > i + 2 ? CommandLine.arguments[i + 2] : "new"
+    let setup: OnePasswordSetup
+    switch stage {
+    case "setting": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .off, test: .idle)
+    case "failed": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .off, test: .failed(OnePassword.Failure.integrationOff("").message))
+    case "accounts": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .on, test: .idle, accounts: [
+        OnePassword.Account(id: "a", email: "tech@example.com", address: "work.1password.com"), OnePassword.Account(id: "b", email: "me@example.net", address: "my.1password.com")])
+    case "ready": setup = OnePasswordSetup(appInstalled: true, toolInstalled: true, link: .on, test: .connected(128))
+    default: setup = OnePasswordSetup(appInstalled: true, toolInstalled: false, link: .unknown, test: .idle)
+    }
+    let host = NSHostingView(rootView: OnePasswordSetupView(setup: setup, shortcut: { HotKeySpec.defaultPasswordLabel }, homebrew: true, onDone: {})
+        .background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
     host.layoutSubtreeIfNeeded()

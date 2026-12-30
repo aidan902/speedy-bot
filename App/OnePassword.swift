@@ -15,13 +15,14 @@ enum OnePassword {
     }
 
     enum Failure: Error {
-        case notInstalled, integrationOff(String), cancelled, failed(String)
+        case notInstalled, integrationOff(String), chooseAccount, cancelled, failed(String)
 
         /// For the log: which failure, never the tool's own words.
         var kind: String {
             switch self {
             case .notInstalled: return "not installed"
             case .integrationOff: return "CLI integration off or app not reachable"
+            case .chooseAccount: return "several accounts, none chosen"
             case .cancelled: return "not unlocked / cancelled"
             case .failed: return "failed"
             }
@@ -29,10 +30,19 @@ enum OnePassword {
 
         var message: String {
             switch self {
-            case .notInstalled: return "The 1Password command-line tool is not installed (brew install --cask 1password-cli)"
-            case .integrationOff: return "Speedy Bot could not reach the 1Password app. Open 1Password and check Settings > Developer > Integrate with 1Password CLI"
+            case .notInstalled: return "1Password's command-line tool is not installed on this Mac"
+            case .integrationOff: return "Speedy Bot could not reach the 1Password app. Open and unlock 1Password, then check Settings > Developer > Integrate with 1Password CLI"
+            case .chooseAccount: return "1Password has more than one account on this Mac. Choose the one to use in Set Up 1Password"
             case .cancelled: return "1Password was not unlocked"
             case .failed(let why): return "1Password: \(why)"
+            }
+        }
+
+        /// Something on this Mac still has to be set up (Set Up 1Password walks through it).
+        var needsSetup: Bool {
+            switch self {
+            case .notInstalled, .integrationOff, .chooseAccount: return true
+            case .cancelled, .failed: return false
             }
         }
     }
@@ -51,9 +61,70 @@ enum OnePassword {
         ["/opt/homebrew/bin/op", "/usr/local/bin/op"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// 1Password has listed its logins for Speedy Bot on this Mac, and nothing about the setup has failed since.
+    static var hasWorked: Bool { cliPath != nil && SpeedyShared.bool(SpeedyShared.onePasswordWorkedKey, default: false) }
+
+    /// An account signed in to the 1Password app on this Mac.
+    struct Account: Identifiable, Hashable, Sendable {
+        let id: String
+        let email: String
+        let address: String
+    }
+
+    /// The accounts the 1Password app offers its tool. Asks the tech for nothing; [] while the tool cannot reach the app.
+    static func accounts() async -> [Account] {
+        guard let path = cliPath else { return [] }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: execute(path, ["account", "list", "--format", "json"], disclaim: true).map { accounts(from: $0.out) } ?? [])
+            }
+        }
+    }
+
+    static func accounts(from json: Data) -> [Account] {
+        guard let rows = try? JSONSerialization.jsonObject(with: json) as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard let id = row["account_uuid"] as? String, !id.isEmpty else { return nil }
+            return Account(id: id, email: row["email"] as? String ?? "", address: row["url"] as? String ?? "")
+        }
+    }
+
+    /// The account to use when there are several (nil: the tool's own choice). Only its id is kept.
+    static var chosenAccount: String? {
+        get { SpeedyShared.defaults.string(forKey: SpeedyShared.onePasswordAccountKey) }
+        set { SpeedyShared.defaults.set(newValue, forKey: SpeedyShared.onePasswordAccountKey) }
+    }
+
+    private static var accountArguments: [String] { chosenAccount.map { ["--account", $0] } ?? [] }
+
+    /// Does `op` reach the 1Password app (Integrate with 1Password CLI is on)? Asks the tech for nothing.
+    static func reachesApp() async -> Bool {
+        guard let path = cliPath else { return false }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let r = execute(path, ["whoami"] + accountArguments, disclaim: true)
+                continuation.resume(returning: r.map { answered(status: $0.status, error: String(decoding: $0.err, as: UTF8.self)) } ?? false)
+            }
+        }
+    }
+
+    /// What `op whoami` says when it reaches the app: an account, that none has been approved yet ("account is not
+    /// signed in"), or that there are several to choose from. With the integration off it finds no account at all.
+    static func answered(status: Int32, error: String) -> Bool {
+        let message = error.lowercased()
+        return status == 0 || message.contains("not signed in") || message.contains("multiple accounts")
+    }
+
     /// Logins, passwords, servers and databases across every vault the account can see.
     static func list() async throws -> [Item] {
-        let out = try await run(["item", "list", "--categories", "Login,Password,Server,Database", "--format", "json"])
+        let out: Data
+        do {
+            out = try await run(["item", "list", "--categories", "Login,Password,Server,Database", "--format", "json"])
+            SpeedyShared.defaults.set(true, forKey: SpeedyShared.onePasswordWorkedKey)
+        } catch let failure as Failure {
+            if failure.needsSetup { SpeedyShared.defaults.set(false, forKey: SpeedyShared.onePasswordWorkedKey) }
+            throw failure
+        }
         guard let rows = try? JSONSerialization.jsonObject(with: out) as? [[String: Any]] else { throw Failure.failed("unexpected answer") }
         return rows.compactMap { row in
             guard let id = row["id"] as? String else { return nil }
@@ -91,7 +162,7 @@ enum OnePassword {
         guard let path = cliPath else { throw Failure.notInstalled }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let result = execute(path, arguments, disclaim: true) else {
+                guard let result = execute(path, arguments + accountArguments, disclaim: true) else {
                     continuation.resume(throwing: Failure.failed("could not start the command-line tool"))
                     return
                 }
@@ -110,6 +181,7 @@ enum OnePassword {
     /// What op's error text means for the tech.
     static func classify(_ errorText: String) -> Failure {
         let message = errorText.lowercased()
+        if message.contains("multiple accounts") { return .chooseAccount }
         if message.contains("integration") || message.contains("no accounts configured") || message.contains("connecting to desktop app")
             || message.contains("app is not running") || message.contains("operation not permitted")
             || message.contains("no account found") {   // what a blocked op says: it cannot see the app's accounts
@@ -194,7 +266,7 @@ enum OnePassword {
             let name = disclaim ? "op on its own (used)" : "op as Speedy Bot (old)"
             guard let r = execute(path, ["whoami"], disclaim: disclaim) else { return "\(name): could not start" }
             let err = String(decoding: r.err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let reached = r.status == 0 || err.lowercased().contains("not signed in")
+            let reached = answered(status: r.status, error: err)
             return "\(name): \(reached ? "REACHES the 1Password app" : "CANNOT reach the 1Password app") (status \(r.status)) \(err.prefix(160))"
         }
     }
@@ -395,6 +467,15 @@ private final class OnceFlag: @unchecked Sendable {
     func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
 }
 
+/// macOS 14 and later offer AutoFill in any plain text box (a code just texted to you, saved passwords) in a popup
+/// over it that takes Return and the arrows: Return then filled the code into the search and typed nothing. A box
+/// with a stated kind of content gets no AutoFill at all; a web address is a kind there is nothing to fill for.
+private struct NoAutoFill: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14.0, *) { content.textContentType(.URL) } else { content }
+    }
+}
+
 /// A click on the box works the first time, even while the keyboard is elsewhere (no click just to wake it up).
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -415,6 +496,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         @Published var query = ""
         @Published var selection: OnePassword.Item.ID?
         @Published var status: String? = "Waiting for 1Password…"
+        /// The status is about something still to set up on this Mac: the panel offers the steps.
+        @Published var needsSetup = false
         /// Which site the list was matched to (or that nothing in 1Password is saved for the site read).
         @Published var note: String?
         /// What one press does on the Windows screen showing in the session (sign-in, admin prompt, lock screen).
@@ -456,6 +539,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     private var panel: NSPanel? {
         didSet { if (panel == nil) != (oldValue == nil) { onOpenChange?(panel != nil) } }
     }
+    /// Opens the step-by-step 1Password setup.
+    var onSetUp: (() -> Void)?
     /// Told whenever the search opens or closes (true: it is up now).
     var onOpenChange: ((Bool) -> Void)?
     private var model: Model?
@@ -464,8 +549,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     private var returnPending = false
     /// The app the pick is typed into (the session, or the browser).
     private var target: NSRunningApplication?
-    /// What a pick does: (item, with username).
-    private var onPick: ((OnePassword.Item, PickKind) -> Void)?
+    /// What a pick does: (item, which button, picked with Return).
+    private var onPick: ((OnePassword.Item, PickKind, Bool) -> Void)?
 
     /// The search is up. It can hold the keyboard while ScreenConnect (or the browser) stays the app in front, so
     /// nothing that checks the front app can tell where typed keys go meanwhile.
@@ -480,7 +565,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// `preferred`: the login picked last time on this machine, and the note saying so.
     func show(place: String, session: String, over: NSRect? = nil, target: NSRunningApplication? = nil,
               preferred: (id: String, note: String)? = nil,
-              reading: @escaping @Sendable () async -> PageReading, onPick: @escaping (OnePassword.Item, PickKind) -> Void) {
+              reading: @escaping @Sendable () async -> PageReading, onPick: @escaping (OnePassword.Item, PickKind, Bool) -> Void) {
         close()
         self.target = target
         let model = Model(place: place)
@@ -494,8 +579,9 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// Shows the panel for `model` beside the window at `over`, with the keyboard handling.
     func present(_ model: Model, over: NSRect?) {
         self.model = model
-        let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind) },
-                                      takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() })
+        let view = PasswordPickerView(model: model, pick: { [weak self] item, kind in self?.pick(item, kind, byReturn: false) },
+                                      takeKeyboard: { [weak self] in self?.takeKeyboard() }, close: { [weak self] in self?.close() },
+                                      setUp: { [weak self] in self?.close(); self?.onSetUp?() })
         // A key press from the keypad is not a click in Speedy Bot, so macOS will not bring Speedy Bot to the front
         // for it. The search box is therefore a panel that takes the keyboard without Speedy Bot coming to the front,
         // and stays up while another app is in front (a plain panel hides itself then: the box opened unseen).
@@ -555,7 +641,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 let index = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4][Int(event.keyCode)]!
                 guard index < model.top.count, !event.isARepeat, !self.returnPending else { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : .auto
-                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { model.top.indices.contains(index) ? model.top[index] : nil }
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, byReturn: false) { model.top.indices.contains(index) ? model.top[index] : nil }
                 return nil
             case 125, 126:                       // down, up
                 let list = model.shown
@@ -568,7 +654,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 // Repeats of a held Return, and a second press while one is pending, are swallowed here.
                 if event.isARepeat || self.returnPending { return nil }
                 let kind: PickKind = event.modifierFlags.contains(.option) ? .userAndPassword : PanelSlot.returnKind(in: model.slots)
-                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind) { Self.chosen(model) }
+                self.pickAfterRelease(CGKeyCode(event.keyCode), model: model, kind: kind, byReturn: true) { Self.chosen(model) }
                 return nil
             default: return event
             }
@@ -599,6 +685,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
                 SpeedyShared.log.notice("1Password: list failed: \(failure.kind, privacy: .public)")
                 guard self.model === model else { return }
                 model.status = failure.message
+                model.needsSetup = failure.needsSetup
                 self.takeKeyboardBack()
             } catch {
                 SpeedyShared.log.notice("1Password: list failed")
@@ -699,7 +786,8 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
 
     /// Picks once `key` is up: the panel keeps the keyboard until then, since the session stays the app in front and
     /// would otherwise get the held key's repeats once the panel closed. A click on a row lands meanwhile.
-    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, choose: @escaping @MainActor () -> OnePassword.Item?) {
+    private func pickAfterRelease(_ key: CGKeyCode, model: Model, kind: PickKind, byReturn: Bool,
+                                  choose: @escaping @MainActor () -> OnePassword.Item?) {
         returnPending = true
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
@@ -710,7 +798,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
             guard self.model === model else { return }
             self.returnPending = false
             if let item = choose() {
-                self.pick(item, kind)
+                self.pick(item, kind, byReturn: byReturn)
             } else {
                 NSSound.beep()   // nothing chosen yet
             }
@@ -721,7 +809,7 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
     /// False when nothing is chosen yet.
     func pickChosen() -> Bool {
         guard let model, let item = Self.chosen(model) else { return false }
-        pick(item, .auto)
+        pick(item, .auto, byReturn: false)
         return true
     }
 
@@ -734,10 +822,10 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
         }
     }
 
-    private func pick(_ item: OnePassword.Item, _ kind: PickKind) {
+    private func pick(_ item: OnePassword.Item, _ kind: PickKind, byReturn: Bool) {
         let onPick = self.onPick
         close()
-        onPick?(item, kind)
+        onPick?(item, kind, byReturn)
     }
 
     func close() {
@@ -762,10 +850,20 @@ final class PasswordPicker: NSObject, NSWindowDelegate {
 }
 
 private struct PasswordPickerView: View {
+    /// The footer's word on Enter after the password, as chosen in Settings (nothing when it is never pressed).
+    static var enterNote: String {
+        switch PasswordEnter.current {
+        case .never: return ""
+        case .afterReturn: return "Return also presses Enter after the password.  "
+        case .always: return "Enter is pressed after the password.  "
+        }
+    }
+
     @ObservedObject var model: PasswordPicker.Model
     let pick: (OnePassword.Item, PickKind) -> Void
     let takeKeyboard: () -> Void
     var close: () -> Void = {}
+    var setUp: () -> Void = {}
     @FocusState private var searchFocused: Bool
     @State private var hovered: OnePassword.Item.ID?
 
@@ -782,6 +880,7 @@ private struct PasswordPickerView: View {
                     Image(systemName: "magnifyingglass").font(.system(size: 16)).foregroundStyle(.secondary)
                     TextField("Search in 1Password", text: $model.query)
                         .textFieldStyle(.plain).font(.system(size: 17))
+                        .modifier(NoAutoFill())
                         .focused($searchFocused)
                         .onChange(of: model.query) { _ in
                             // Typing a search highlights its first result; clearing it highlights nothing.
@@ -823,6 +922,9 @@ private struct PasswordPickerView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "key.fill").font(.system(size: 28)).foregroundStyle(.secondary)
                     Text(status).font(.system(size: 16)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if model.needsSetup {
+                        Button("Set Up 1Password…", action: setUp).controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 4)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.shown.isEmpty {
@@ -850,7 +952,7 @@ private struct PasswordPickerView: View {
                     }
                 }
             }
-            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ↑↓ then Return: \(PanelSlot.returnKind(in: model.slots).title).  ⌥ adds the username.  Esc closes.")
+            Text("Click a login to type it (on a Windows sign-in: the username, Tab, the password, Enter).  1–5 type the suggestions.  ↑↓ then Return: \(PanelSlot.returnKind(in: model.slots).title).  ⌥ adds the username.  \(Self.enterNote)Esc closes.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)

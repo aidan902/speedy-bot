@@ -178,7 +178,10 @@ public final class KeyEventTap: @unchecked Sendable {
     /// The unit the last key event's stamp was read in (see EventAge).
     private var stampUnit: EventAge.Unit?
     /// A hold of ⌘ or ⌥ over a Windows session being translated, if any.
-    private var windowsHold: WindowsHold?
+    private var windowsHold: WindowsHold? {
+        // Typing in progress stops for a held ⌘ or ⌥, and the system's list may not show one that is kept here.
+        didSet { if (windowsHold == nil) != (oldValue == nil) { TextTyper.modifierHeldBack = windowsHold != nil } }
+    }
     /// ⌘V presses (outside such a hold) that typed the clipboard: their repeats and release go nowhere either.
     private var typedV: Set<UInt16> = []
     /// The modifier flags of the last modifier event the watcher saw (whether ⌘ or ⌥ was already down).
@@ -461,6 +464,8 @@ public final class KeyEventTap: @unchecked Sendable {
             // app (seen there with ⌘ set, a Shift let go could make it press the Windows key); this Mac's shortcut
             // goes by the flags of its key, which carry them.
             windowsHold!.physical = flags & SessionKeyRouter.modifierMask
+            // A Shift the session has held since before the hold is let go there too, or all that follows arrives shifted.
+            hold(Self.stillHeld(h.remote, physical: flags))
             if flags & (SessionKeyRouter.command | SessionKeyRouter.option) == 0 { windowsHold = nil }
             setKeys()
             return true
@@ -529,6 +534,11 @@ public final class KeyEventTap: @unchecked Sendable {
 
     private static func flags(of mods: Set<WindowsModifier>) -> UInt64 { mods.reduce(0) { $0 | $1.macFlag } }
 
+    /// What the session goes on holding in a hold this Mac took back: only a Shift or Control still down here.
+    static func stillHeld(_ remote: Set<WindowsModifier>, physical: UInt64) -> Set<WindowsModifier> {
+        remote.filter { ($0 == .shift || $0 == .control) && physical & $0.macFlag != 0 }
+    }
+
     /// Tells the session app a modifier key went down or up; `after`: what is held once it has.
     private func sendModifier(_ m: WindowsModifier, down: Bool, after: Set<WindowsModifier>) {
         guard let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: CGKeyCode(m.macKeyCode), keyDown: down) else { return }
@@ -557,7 +567,11 @@ public final class KeyEventTap: @unchecked Sendable {
     /// modifier keys are brought back to what this Mac's are (`physical`: CGEventFlags; 0 lets go of all of them).
     private func endWindowsHold(physical: UInt64) {
         guard let h = windowsHold else { return }
-        if h.local { windowsHold = nil; return }
+        if h.local {
+            hold(Self.stillHeld(h.remote, physical: physical))
+            windowsHold = nil
+            return
+        }
         for key in h.sent.values.sorted() { sendKey(key, down: false) }
         // A ⌘V still down: its repeats and release go nowhere, as outside a hold.
         typedV.formUnion(h.typed)
@@ -588,6 +602,13 @@ public final class KeyEventTap: @unchecked Sendable {
             // began, or one that typed the clipboard, does not.
             guard let key = h.sent[keyCode] else { return true }
             sendKey(key, down: true)
+            return true
+        }
+        // Return in the same hold as ⌘V: the clipboard is not typed yet, so it would send what is there without it.
+        if h.typeOnEnd, keyCode == 36 || keyCode == 76 {
+            h.typed.insert(keyCode)
+            windowsHold = h
+            trace?(keyCode, true, .swallow)
             return true
         }
         // What is held: as the hold's own modifier events said, and whatever the key's flags add.

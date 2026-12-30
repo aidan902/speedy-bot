@@ -250,6 +250,9 @@ final class ScreenshotPasteController {
     /// replaces it (taking it over when it joins).
     private struct PendingSend { let token: Int; var images: Int; var extras: Int; var pastedAt: Date }
     private var pendingSends: [CGWindowID: PendingSend] = [:]
+    /// Chat windows a screenshot was pasted into without being sent (multi-capture, the keypad's Paste key, a draft
+    /// there): the tech is still gathering, so a later auto-send does not send for them.
+    private var leftUnsent: Set<CGWindowID> = []
     /// Which paste holds `pasting`: only that paste may clear it (a waiting send finishing later must not).
     private var pasteGeneration = 0
     private var nextSendToken = 1
@@ -1389,6 +1392,12 @@ final class ScreenshotPasteController {
                 return (working, capturing)
             }
 
+            // Nor while Speedy Bot itself is typing there: the chat app coming forward would cut the text off halfway.
+            let cameAt = Date()
+            while self.state.workingInSession, Date().timeIntervalSince(cameAt) < 90 { try? await Task.sleep(for: .milliseconds(100)) }
+            let waitedForTyping = Date().timeIntervalSince(cameAt) > 0.05
+            if waitedForTyping { SpeedyShared.log.notice("auto-send: waited for the typing in the session to finish") }
+
             // Never pull the chat app forward over the tech's work in the session (their next keys would land in its
             // message box): wait until they have not typed, clicked or scrolled for half a second (until 3 s after
             // the screenshot came, or the key was pressed), or finished taking the next screenshot (until 10 s; that
@@ -1396,7 +1405,7 @@ final class ScreenshotPasteController {
             // waiting. The same is checked again right before the paste keystroke.
             var quietSince = Date()
             if returnTo != nil {
-                let from = keyPressedAt ?? armed.at
+                let from = waitedForTyping ? Date() : keyPressedAt ?? armed.at
                 var b = busy()
                 while b.working || b.capturing, Date().timeIntervalSince(from) < (b.capturing ? 10 : 3) {
                     try? await Task.sleep(for: .milliseconds(100))
@@ -1483,20 +1492,24 @@ final class ScreenshotPasteController {
             var sendPlan: Composer?
             var notSentWhy = ""
             var lookRelocations = 0
-            // Claude's message box cannot be read any more (its app stopped showing its contents to accessibility,
-            // Nov 2026; even Electron's own switch is ignored), and a chat website in a browser is not known well
+            // Claude's message box cannot always be read (its app stopped showing its contents to accessibility in Nov
+            // 2026 and shows them again since December, but not always at the first look), and a chat website in a browser is not known well
             // enough to read its Send button. There auto-send pastes and presses Return, as the tech chose: whatever
             // is in the box goes with it (only text seen in it holds the Return back), and the send cannot be
             // confirmed.
             let blindTarget = target == .claude || PasteTarget.isBrowser(app)
             var blindReturn = false
             var browserBox: Composer?   // a chat website's message box, which gets the keyboard before the paste
+            var unreadBox: Composer?    // Claude's, when it could not be read before the paste: looked at once more after it
             if thenSend {
                 let composer = Composer(pid: app.processIdentifier, windowID: windowID)
-                if PasteTarget.isBrowser(app) { browserBox = composer }
+                let inBrowser = PasteTarget.isBrowser(app)
+                if inBrowser { browserBox = composer }
                 let lookStarted = Date()
                 var before = await Task.detached { () -> ComposerState in
-                    let deadline = Date().addingTimeInterval(blindTarget ? 0 : 3)   // paste and Return: one look is enough
+                    // Claude's box is often unreadable only for the first look: a second more and a half-written
+                    // message in it is seen, and not sent. (A browser's page has been waited for already.)
+                    let deadline = Date().addingTimeInterval(!blindTarget ? 3 : inBrowser ? 0 : 1)
                     var s = composer.read()
                     while s.text == nil, Date() < deadline {
                         try? await Task.sleep(for: .milliseconds(250))
@@ -1538,8 +1551,11 @@ final class ScreenshotPasteController {
                         notSentWhy = "draft"
                     } else if self.droppedSomething(since: max(armed.at, lookStarted.addingTimeInterval(-1), clickedAt)) {
                         notSentWhy = "dropped"
+                    } else if self.leftUnsent.contains(windowID), before.sendEnabled == true {
+                        notSentWhy = "gathering"   // pictures pasted there earlier are still waiting for the tech
                     } else {
                         blindReturn = true
+                        if before.text == nil, !inBrowser { unreadBox = composer }
                     }
                 } else if let why = Self.sendBlocker(before, ours: ours.map { ($0.images, $0.extras) }) {
                     notSentWhy = why
@@ -1548,7 +1564,7 @@ final class ScreenshotPasteController {
                 } else {
                     sendPlan = composer
                 }
-                SpeedyShared.log.notice("auto-send: before the paste: \(blindReturn ? "paste and Return (\(name))" : sendPlan != nil ? (ours != nil ? "joining the pending send" : "box clear") : notSentWhy, privacy: .public), streaming=\(before.streaming), pictures=\(before.images), extras=\(before.extras), composer=[\(before.buttons.joined(separator: ", "), privacy: .public)]")
+                SpeedyShared.log.notice("auto-send: before the paste: \(blindReturn ? "paste and Return (\(name))" : sendPlan != nil ? (ours != nil ? "joining the pending send" : "box clear") : notSentWhy, privacy: .public), box \(before.text == nil ? "unreadable" : "read"), streaming=\(before.streaming), pictures=\(before.images), extras=\(before.extras), composer=[\(before.buttons.joined(separator: ", "), privacy: .public)]")
                 // A slow look (the tree was still waking) or the wait for our own screenshot: the tech must still be
                 // where the screenshot was taken, and (unless a key was just pressed for this) not have started
                 // anything since the quiet moment above.
@@ -1560,6 +1576,7 @@ final class ScreenshotPasteController {
                 }
             }
             if !stillWanted() { leaveReady("switched off", toast: nil); return }
+            if self.state.workingInSession { leaveReady("text is being typed into the session", toast: ready); return }
 
             // While this paste has the chat app in front, a screenshot still counts as taken in the session (the
             // tech's next one may land before the paste is done).
@@ -1584,7 +1601,7 @@ final class ScreenshotPasteController {
                 stillOnTarget: {
                     // From a session: no key, click or drag since the quiet moment (it would have gone into the chat
                     // app). By hover: the pointer still on the window.
-                    (returnTo == nil || !Self.input(since: quietSince))
+                    !self.state.workingInSession && (returnTo == nil || !Self.input(since: quietSince))
                         && (!pointerMustStay || WindowHitTest.windowUnder()?.windowID == window.windowID)
                 })
             SpeedyShared.log.notice("paste result: \(String(describing: result), privacy: .public)")
@@ -1608,6 +1625,9 @@ final class ScreenshotPasteController {
             // whatever auto-send was waiting there stands down and the tech sends it all themselves.
             let earlierWaiting = self.pendingSends[windowID] != nil
             if result == .pasted, !thenSend || sendPlan == nil { self.pendingSends[windowID] = nil }
+            if result == .pasted {
+                if blindReturn || sendPlan != nil { self.leftUnsent.remove(windowID) } else { self.leftUnsent.insert(windowID) }
+            }
 
             // A newer screenshot arrived while this one was being pasted: it is the one that is armed now. When that
             // one is a session screenshot waiting to be pasted and sent too, this one still becomes a waiting send,
@@ -1651,6 +1671,9 @@ final class ScreenshotPasteController {
                             SpeedyShared.log.notice("auto-send: after the paste the \(name, privacy: .public) box holds \(typed.map { "\($0.count) typed" } ?? "unreadable", privacy: .public)")
                             if let typed, !typed.isEmpty { keyboardInBox = false }
                         }
+                    } else if let box = unreadBox, let typed = await Task.detached(operation: { box.read().typed }).value, !typed.isEmpty {
+                        SpeedyShared.log.notice("auto-send: \(name, privacy: .public)'s box can be read now and holds typed text; not sent")
+                        keyboardInBox = false
                     }
                     if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier, keyboardInBox,
                        !Self.input(since: pasteBegan), !TextTyper.physicalModifiersDown(), stillWanted() {
@@ -1672,6 +1695,7 @@ final class ScreenshotPasteController {
                     // Left in the chat app for the tech to finish: no jump back, no send.
                     Toast.show(withNote(earlierWaiting ? "Screenshot pasted into \(name), not sent, with the one before it. Send them from \(name)"
                                : notSentWhy == "draft" ? "Screenshot pasted into \(name). There is already a message in progress, so it was not sent"
+                               : notSentWhy == "gathering" ? "Screenshot pasted into \(name) with the ones already there, not sent. Send them from \(name)"
                                : notSentWhy == "dropped" ? "Screenshot pasted into \(name), not sent: something may have been dropped into the message box"
                                : "Screenshot pasted into \(name), not sent. Send it from \(name)"), seconds: 4)
                     self.giveSessionBack(returnTo, from: app, window: returnWindow)

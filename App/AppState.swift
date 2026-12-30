@@ -158,6 +158,10 @@ final class AppState: ObservableObject {
         passwordSlots = PanelSlot.defaultOrder
         PanelSlot.order = passwordSlots
     }
+    /// Enter after a 1Password password: never, when the login was picked with Return, or always.
+    @Published var passwordEnter: PasswordEnter = PasswordEnter.current {
+        didSet { PasswordEnter.current = passwordEnter }
+    }
     /// The tech's own shortcut for typing a 1Password password into a session (nil = the standard ⌃Space).
     @Published private(set) var passwordShortcut: HotKeySpec?
     /// Why screenshots are not being seen, when they are not (shown in the window).
@@ -185,6 +189,8 @@ final class AppState: ObservableObject {
 
     var showWindow: (() -> Void)?
     var showSetup: (() -> Void)?
+    /// Opens the step-by-step 1Password setup.
+    var showOnePasswordSetup: (() -> Void)?
 
     private lazy var screenshot = ScreenshotPasteController(state: self)
     private lazy var typer = RemoteTypingController(state: self)
@@ -196,6 +202,9 @@ final class AppState: ObservableObject {
         keys.localShortcuts = { [weak self] in self?.localShortcuts() ?? [] }
         return keys
     }()
+    /// Text, a login or a Multi Ping is going into a session right now: bringing a chat app forward would cut it off
+    /// halfway.
+    var workingInSession: Bool { typer.isWorking || multiPing.busy }
     private var workspaceObservers: [NSObjectProtocol] = []
     private var reloading = false
     private var permissionTimer: Timer?
@@ -393,6 +402,7 @@ final class AppState: ObservableObject {
         case .start: publishState()
         case .show: page = .switches; showWindow?()
         case .multiPing: page = .multiPing; showWindow?()
+        case .setUpOnePassword: showOnePasswordSetup?()
         }
         return true
     }

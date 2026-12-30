@@ -244,7 +244,7 @@ struct MainView: View {
 
     @ViewBuilder private var typingOptions: some View {
         RowDivider()
-        OptionRow(title: "Shortcut") {
+        OptionRow(title: "Shortcut", caption: "New lines are typed as Shift+Enter, so a message is not sent halfway through.") {
             ShortcutRecorder(label: state.typingShortcutLabel,
                              resetLabel: state.typingShortcut == nil ? nil : HotKeySpec.defaultLabel) { state.setTypingShortcut($0) }
         }
@@ -258,9 +258,20 @@ struct MainView: View {
         CardTitle(symbol: "key.fill", colour: .blue, title: "1Password passwords",
                   detail: "\(state.passwordShortcutLabel) in a session (or the keypad's Password key) opens your logins beside the session, the likeliest first. Click one to type it.")
         RowDivider()
+        OptionRow(title: "Setup", caption: OnePasswordSetup.summary(app: OnePasswordSetup.appURL != nil, tool: OnePassword.cliPath != nil, worked: OnePassword.hasWorked)) {
+            Button(OnePassword.hasWorked ? "Check…" : "Set Up…") { state.showOnePasswordSetup?() }
+        }
+        RowDivider()
         OptionRow(title: "Shortcut", caption: "⌘ or ⌥ need ⇧ or ⌃ with them, or Windows opens a menu.") {
             ShortcutRecorder(label: state.passwordShortcutLabel,
                              resetLabel: state.passwordShortcut == nil ? nil : HotKeySpec.defaultPasswordLabel) { state.setPasswordShortcut($0) }
+        }
+        RowDivider()
+        OptionRow(title: "After the password", caption: passwordEnterCaption) {
+            Picker("After the password", selection: $state.passwordEnter) {
+                ForEach(PasswordEnter.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden().fixedSize()
         }
         RowDivider()
         VStack(alignment: .leading, spacing: 6) {
@@ -277,6 +288,15 @@ struct MainView: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private var passwordEnterCaption: String {
+        let signIn = "Windows sign-in screens and admin prompts always get Enter, so they sign straight in."
+        switch state.passwordEnter {
+        case .never: return signIn
+        case .afterReturn: return "Return in the panel types with the row's first button, then Enter (none after Username alone). A click, 1–5 or \(state.passwordShortcutLabel) again types it without. " + signIn
+        case .always: return "Enter is pressed a tenth of a second after the password's last key. Username alone never gets one."
+        }
     }
 
     @ViewBuilder private var sessionShortcutOptions: some View {
