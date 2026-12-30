@@ -1,0 +1,73 @@
+# TEMPORARY: builds the app on a real Mac and draws the 1Password panel, to check the Return-key change. Not part of
+# the app; removed again before the pull request is ready.
+name: Return key check (temporary)
+
+on:
+  push:
+    branches: ["claude/friendly-edison-9m2ndi"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: return-key-check-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build, self-test, draw the panel (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Get the code
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Tools
+        run: |
+          sw_vers
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Build (ad hoc) and run the app's self-test
+        run: |
+          status=0
+          SPEEDYBOT_BUILD_DIR="$RUNNER_TEMP/build" scripts/build.sh --adhoc 2>&1 | tee "$RUNNER_TEMP/build.txt" || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -E ' error: |^FAIL |error: ' "$RUNNER_TEMP/build.txt" | sort -u | head -9 | while IFS= read -r line; do echo "::error::${line}"; done
+          else
+            echo "::notice title=build and self-test::$(tail -n 2 "$RUNNER_TEMP/build.txt" | tr '\n' ' ')"
+          fi
+          exit "$status"
+      - name: Draw the panel (made-up logins), default buttons and moved buttons
+        continue-on-error: true
+        run: |
+          set +e
+          app="$RUNNER_TEMP/build/Build/Products/Release/Speedy Bot.app/Contents/MacOS/Speedy Bot"
+          group="SRPFLCC723.net.fm.speedybot"
+          container="$HOME/Library/Group Containers/$group/Library/Preferences"
+          mkdir -p "$container" 2>/dev/null
+          layout() {
+            defaults write "$group" passwordPanelLayout -array "$@"
+            [ -d "$container" ] && defaults write "$container/$group" passwordPanelLayout -array "$@"
+          }
+          draw() { perl -e 'alarm shift; exec @ARGV' 60 "$app" --preview-password-panel "$RUNNER_TEMP/panel-$1.png" || echo "::warning::drawing ($1) failed"; }
+          draw default
+          layout info both password username
+          draw moved
+          for which in default moved; do
+            file="$RUNNER_TEMP/panel-$which.png"
+            [ -s "$file" ] || continue
+            echo "PICTURE-BEGIN $which $(wc -c < "$file" | tr -d ' ') bytes"
+            openssl base64 -in "$file"
+            echo "PICTURE-END $which"
+          done
